@@ -39,10 +39,15 @@ entry.
    android_kernel_amazon_mt8168 (branch `lineage-24`, `onyx/README.md`).
 3. Make the prebuilt kernel project:
    `tools/make-onyx-g3-kernel-prebuilts.py <kernel out> <connectivity work dir> <busybox> <tree>/device/amazon/onyx-g3-kernel`
-   (busybox: a static arm64 build, as published with each release).
+   (busybox: `nix build github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#pkgsCross.aarch64-multiplatform.pkgsStatic.busybox`,
+   `bin/busybox`; its source is published with each release).
 4. `lunch lineage_onyx_g3 cp2a userdebug`, then
    `m target-files-package otatools`.
-5. Sign: `tools/sign-onyx-g3-target-files.sh <tree> <out dir> <key dir>`
+5. Optional: `tools/make-onyx-g3-variant-target-files.py <in.zip> <out.zip> <security patch> <seconds>`
+   sets the security patch level and moves the build date (recovery refuses
+   a package with an older date or a lower patch level than the installed one).
+6. Sign: `[ONYX_TARGET_FILES=<zip>] tools/sign-onyx-g3-target-files.sh <tree> <out dir> <key dir>`
+   (`<out dir>` relative to `<tree>`)
    with your own release key and APEX keys in `<key dir>` (the release keys
    at the top, the APEX keys under `apex/`). It writes
    `signed-target_files.zip`, `signed-ota.zip`, `boot.img`, `recovery.img`

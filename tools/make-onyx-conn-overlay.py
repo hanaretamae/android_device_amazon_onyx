@@ -12,10 +12,6 @@ in the order of lib/modules/modules.load:
                            modules they need (modinfo depends=)
   first_stage/init         the build's first stage init
                            (out/target/product/onyx/ramdisk/init, test 393)
-  vendor/etc/...           with ONYX_G3_FIRST_STAGE_INIT=- only: files
-                           handover binds over the stock ones
-                           (media_codecs_mediatek_video.xml lists no codec;
-                           the OMX.MTK video codecs need ION, test 208)
 
 The VENDOR modules (the stock vendor's names) go into the vendor addon
 (/lib/modules/onyx-6.18), not here.
@@ -35,7 +31,8 @@ onyx/fastboot-on-reset (handover: LK stops in fastboot after the next
 reset).
 
 (Until 2026-12-12 it also packed G1's overlay for LineageOS 20 on 6.18: the
-VENDOR modules, an audio HAL, vold, the VCU ION shim and a system tree.)
+VENDOR modules, an audio HAL, vold, the VCU ION shim, a system tree and
+vendor/etc files. G3's vendor addon carries media_codecs_mediatek_video.xml.)
 """
 import gzip
 import hashlib
@@ -48,14 +45,6 @@ from pathlib import Path
 
 LIMIT = 8 * 1024 * 1024
 HEADER = 512
-# Files handover binds over the stock vendor ones.
-VENDOR_ETC = {
-    "vendor/etc/media_codecs_mediatek_video.xml":
-        b'<?xml version="1.0" encoding="utf-8" ?>\n'
-        b"<!-- No OMX.MTK video codecs on 6.18: they need ION (tools/make-onyx-conn-overlay.py). -->\n"
-        b"<Included>\n</Included>\n",
-}
-
 # Loaded by handover, in this order (each needs the ones before it).
 # Audio (headset jack detection, ALSA, the MT8365 AFE, the MT6357 codec and
 # the card) first.
@@ -306,8 +295,6 @@ def main():
                 files[f"{prefix}/{name}.ko"] = copy.read_bytes()
     if g3_init != "-":
         files["first_stage/init"] = Path(g3_init).read_bytes()
-    else:
-        files.update(VENDOR_ETC)
     if os.environ.get("ONYX_FASTBOOT_ON_RESET") == "1":
         files["onyx/fastboot-on-reset"] = b""
     files["lib/modules/modules.load"] = "".join(f"{n}.ko\n" for n, _ in base).encode()
