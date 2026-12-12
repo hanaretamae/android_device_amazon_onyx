@@ -1,0 +1,56 @@
+From c3c6d5ff6ad068f6afe653c3356d200e3acfb857 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 14:56:57 +0900
+Subject: [PATCH 07/11] android: Accept configurations adjusted only in colour
+ space
+
+The HAL leaves the colour space of its stream configurations unset, and
+the simple pipeline sets it (sYCC for YUV) and reports the configuration
+as adjusted, which the HAL rejected. Accept an adjusted configuration
+whose streams keep their sizes and pixel formats.
+---
+ src/android/camera_device.cpp | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index b4a4ede..d32c56b 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -777,16 +777,32 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		}
+ 	}
+ 
++	std::vector<std::pair<Size, PixelFormat>> requested;
++	for (const StreamConfiguration &cfg : *config)
++		requested.emplace_back(cfg.size, cfg.pixelFormat);
++
+ 	switch (config->validate()) {
+ 	case CameraConfiguration::Valid:
+ 		break;
+-	case CameraConfiguration::Adjusted:
++	case CameraConfiguration::Adjusted: {
++		/*
++		 * Accept adjustments that keep the sizes and formats, such as
++		 * the colour space being set.
++		 */
++		bool kept = config->size() == requested.size();
++		for (unsigned int i = 0; kept && i < config->size(); i++)
++			kept = config->at(i).size == requested[i].first &&
++			       config->at(i).pixelFormat == requested[i].second;
++
+ 		LOG(HAL, Info) << "Camera configuration adjusted";
+ 
+ 		for (const StreamConfiguration &cfg : *config)
+ 			LOG(HAL, Info) << " - " << cfg.toString();
+ 
+-		return -EINVAL;
++		if (!kept)
++			return -EINVAL;
++		break;
++	}
+ 	case CameraConfiguration::Invalid:
+ 		LOG(HAL, Info) << "Camera configuration invalid";
+ 		return -EINVAL;
+-- 
+2.56.0
+

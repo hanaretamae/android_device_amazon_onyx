@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// onyx (LineageOS 24): features that the stock vendor's Android 9
+// handheld_core_hardware.xml lacks (onyx_g3_features.xml), in the vendor
+// addon (onyx-vendor-addon, ../Android.bp).
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+prebuilt_etc {
+    name: "onyx_g3_features.xml",
+    src: "onyx_g3_features.xml",
+    sub_dir: "permissions",
+    vendor: true,
+}

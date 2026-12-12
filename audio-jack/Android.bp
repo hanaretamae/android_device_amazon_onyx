@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// onyx (LineageOS 24): speaker/headphone switching from the jack for the
+// AOSP AIDL audio HAL, which does not set the mixer (onyx-audio-jack.c).
+// Started by init.onyx.rc.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "onyx-audio-jack",
+    srcs: ["onyx-audio-jack.c"],
+    shared_libs: [
+        "libcutils",
+        "liblog",
+        "libtinyalsa",
+    ],
+    cflags: ["-Wall", "-Werror"],
+}

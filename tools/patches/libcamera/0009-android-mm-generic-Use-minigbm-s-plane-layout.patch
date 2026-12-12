@@ -1,0 +1,183 @@
+From 77f70bd9999529f04f6c285cb72edaf8830ece0b Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 15:07:36 +0900
+Subject: [PATCH 09/11] android: mm: generic: Use minigbm's plane layout
+
+minigbm's buffer handles hold a file descriptor per plane (duplicates of
+one dma-buf), which the generic CameraBuffer took for discontiguous planes,
+and it pads lines and planes, which the generic CameraBuffer and the YUV
+post-processor did not know. Treat descriptors of the same file as one
+buffer, ask minigbm's gralloc0 module for the planes' offsets and strides
+(GRALLOC_DRM_GET_BUFFER_INFO, as Mesa does) for multi-planar buffers, and
+scale into the destination with its own strides.
+---
+ src/android/mm/generic_camera_buffer.cpp | 66 ++++++++++++++++++++++--
+ src/android/yuv/post_processor_yuv.cpp   | 19 ++++---
+ 2 files changed, 76 insertions(+), 9 deletions(-)
+
+diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
+index 0ffcb44..dffb6df 100644
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -7,9 +7,13 @@
+ 
+ #include "../camera_buffer.h"
+ 
++#include <string.h>
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
++#include <hardware/gralloc.h>
++
+ #include <libcamera/base/log.h>
+ 
+ #include "libcamera/internal/formats.h"
+@@ -19,6 +23,50 @@ using namespace libcamera;
+ 
+ LOG_DECLARE_CATEGORY(HAL)
+ 
++namespace {
++
++/*
++ * minigbm's gralloc0 module ("CrOS Gralloc") describes the planes of a
++ * buffer through its private perform() API, which Mesa also uses.
++ */
++struct CrosGralloc0BufferInfo {
++	uint32_t drmFourcc;
++	int numFds;
++	int fds[4];
++	uint64_t modifier;
++	uint32_t offset[4];
++	uint32_t stride[4];
++};
++
++constexpr int kCrosGrallocDrmGetBufferInfo = 4;
++
++bool crosBufferInfo(buffer_handle_t handle, CrosGralloc0BufferInfo *info)
++{
++	static const gralloc_module_t *module = []() -> const gralloc_module_t * {
++		const hw_module_t *m = nullptr;
++		if (hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &m) || !m ||
++		    !m->name || strcmp(m->name, "CrOS Gralloc"))
++			return nullptr;
++		return reinterpret_cast<const gralloc_module_t *>(m);
++	}();
++
++	if (!module || !module->perform)
++		return false;
++
++	return module->perform(module, kCrosGrallocDrmGetBufferInfo, handle,
++			       info) == 0;
++}
++
++/* Whether two file descriptors refer to the same file (dma-buf). */
++bool sameFile(int a, int b)
++{
++	struct stat sa, sb;
++	return !fstat(a, &sa) && !fstat(b, &sb) &&
++	       sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
++}
++
++} /* namespace */
++
+ class CameraBuffer::Private : public Extensible::Private,
+ 			      public MappedBuffer
+ {
+@@ -76,7 +124,8 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 	 * stored contiguously.
+ 	 */
+ 	for (int i = 0; i < camera3Buffer->numFds; i++) {
+-		if (camera3Buffer->data[i] == -1 || camera3Buffer->data[i] == fd_)
++		if (camera3Buffer->data[i] == -1 || camera3Buffer->data[i] == fd_ ||
++		    (fd_ != -1 && sameFile(camera3Buffer->data[i], fd_)))
+ 			continue;
+ 
+ 		if (fd_ != -1) {
+@@ -104,11 +153,22 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 	const unsigned int numPlanes = info.numPlanes();
+ 	planeInfo_.resize(numPlanes);
+ 
++	/* Use the gralloc's layout of multi-planar buffers when it has one. */
++	CrosGralloc0BufferInfo layout = {};
++	const bool haveLayout = numPlanes > 1 &&
++				crosBufferInfo(camera3Buffer, &layout) &&
++				layout.numFds == static_cast<int>(numPlanes);
++
+ 	unsigned int offset = 0;
+ 	for (unsigned int i = 0; i < numPlanes; ++i) {
+-		const unsigned int planeSize = info.planeSize(size, i);
++		unsigned int stride = info.stride(size.width, i, 1u);
++		if (haveLayout) {
++			stride = layout.stride[i];
++			offset = layout.offset[i];
++		}
++		const unsigned int planeSize = info.planeSize(size.height, i, stride);
+ 
+-		planeInfo_[i].stride = info.stride(size.width, i, 1u);
++		planeInfo_[i].stride = stride;
+ 		planeInfo_[i].offset = offset;
+ 		planeInfo_[i].size = planeSize;
+ 
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index f05ccb1..cbdf23a 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -70,6 +70,10 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 		return;
+ 	}
+ 
++	/* The destination buffer's own strides (gralloc may pad lines). */
++	const unsigned int dstStride[2] = { destination->stride(0),
++					    destination->stride(1) };
++
+ #if LIBYUV_VERSION < 1770
+ 	/* No NV12Scale(): scale Y, and U and V split out of the UV plane. */
+ 	const unsigned int sw = (sourceSize_.width + 1) / 2;
+@@ -82,7 +86,7 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 
+ 	libyuv::ScalePlane(sourceMapped.planes()[0].data(), sourceStride_[0],
+ 			   sourceSize_.width, sourceSize_.height,
+-			   destination->plane(0).data(), destinationStride_[0],
++			   destination->plane(0).data(), dstStride[0],
+ 			   destinationSize_.width, destinationSize_.height,
+ 			   libyuv::FilterMode::kFilterBilinear);
+ 	libyuv::SplitUVPlane(sourceMapped.planes()[1].data(), sourceStride_[1],
+@@ -92,7 +96,7 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 	libyuv::ScalePlane(sv, sw, sw, sh, dv, dw, dw, dh,
+ 			   libyuv::FilterMode::kFilterBilinear);
+ 	libyuv::MergeUVPlane(du, dw, dv, dw, destination->plane(1).data(),
+-			     destinationStride_[1], dw, dh);
++			     dstStride[1], dw, dh);
+ 	int ret = 0;
+ #else
+ 	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
+@@ -101,9 +105,9 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 				    sourceStride_[1],
+ 				    sourceSize_.width, sourceSize_.height,
+ 				    destination->plane(0).data(),
+-				    destinationStride_[0],
++				    dstStride[0],
+ 				    destination->plane(1).data(),
+-				    destinationStride_[1],
++				    dstStride[1],
+ 				    destinationSize_.width,
+ 				    destinationSize_.height,
+ 				    libyuv::FilterMode::kFilterBilinear);
+@@ -142,8 +146,11 @@ bool PostProcessorYuv::isValidBuffers(const FrameBuffer &source,
+ 			<< sourceLength_[1] << "}";
+ 		return false;
+ 	}
+-	if (destination.plane(0).size() < destinationLength_[0] ||
+-	    destination.plane(1).size() < destinationLength_[1]) {
++	const PixelFormatInfo &nv12Info = PixelFormatInfo::info(formats::NV12);
++	if (destination.plane(0).size() <
++		    nv12Info.planeSize(destinationSize_.height, 0, destination.stride(0)) ||
++	    destination.plane(1).size() <
++		    nv12Info.planeSize(destinationSize_.height, 1, destination.stride(1))) {
+ 		LOG(YUV, Error)
+ 			<< "The destination planes lengths are too small, actual size: {"
+ 			<< destination.plane(0).size() << ", "
+-- 
+2.56.0
+

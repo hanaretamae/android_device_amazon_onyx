@@ -1,0 +1,5 @@
+{
+  // visible, so that libui loads mapper.minigbm from the APEX
+  // (AServiceManager_openDeclaredPassthroughHal -> AApexSupport_loadLibrary)
+  "visible": true
+}

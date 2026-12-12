@@ -1,0 +1,65 @@
+From 33c15124bc9ebff9f487ff3fd9e54c09afda0431 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 16:03:30 +0900
+Subject: [PATCH] libipa: camera_sensor_helper: Add GC2375H
+
+Add a camera sensor helper and static properties for the GalaxyCore GC2375H
+(the front camera of the Fire HD 8 Plus (2020)). The driver gain code is
+the gain in 1/1024 units. The black level is assumed to be the same as the
+GC02M1 (64 at 10 bits) and is not measured yet.
+---
+ src/ipa/libipa/camera_sensor_helper.cpp           | 13 +++++++++++++
+ src/libcamera/sensor/camera_sensor_properties.cpp | 13 +++++++++++++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index c7edece..a37c034 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -512,6 +512,19 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("gc02m1", CameraSensorHelperGc02m1)
+ 
++class CameraSensorHelperGc2375h : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperGc2375h()
++	{
++		/* 64 at 10 bits (not measured) */
++		blackLevel_ = 4096;
++		/* The driver's gain code is the gain in 1/1024 units. */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("gc2375h", CameraSensorHelperGc2375h)
++
+ class CameraSensorHelperGc05a2 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index 1a9aba5..4ea5ba3 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -119,6 +119,19 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 2
+ 			},
+ 		} },
++		{ "gc2375h", {
++			.unitCellSize = { 1750, 1750 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeColorBars, 1 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "gc05a2", {
+ 			.unitCellSize = { 1120, 1120 },
+ 			.testPatternModes = {
+-- 
+2.56.0
+

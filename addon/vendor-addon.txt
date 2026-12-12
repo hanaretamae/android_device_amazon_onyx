@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The files of the G3 vendor addon (docs/adr/0005-stock-vendor-with-addon.md):
+# what LineageOS 24 adds to or replaces in the stock Fire OS 7 vendor, laid
+# over /vendor by handover from the metadata partition. addon/Android.mk packs
+# them with make-onyx-g3-addon.py into $OUT/onyx-vendor-addon.img, which goes
+# into the target files (RADIO/) and the update package (releasetools.py;
+# docs/adr/0008-g3-update-package-from-target-files.md).
+#
+# <path in /vendor> <mode> <uid>:<gid> <SELinux label> [<source>]
+# A directory ends in "/". Without a <source>, a file is $OUT/vendor/<path>;
+# a <source> is relative to this device directory, or under a variable that
+# addon/Android.mk sets. No stock blob is here.
+
+# Directories. The stock vendor's keep its attributes (OverlayFS shows the
+# top layer's; tools/make-onyx-vendor-addon.py --list checks them against
+# the stock image); the new ones are 0755 root:shell vendor_file.
+/apex/ 0755 0:2000 u:object_r:vendor_file:s0
+/etc/ 0755 0:2000 u:object_r:vendor_configs_file:s0
+/etc/init/ 0755 0:2000 u:object_r:vendor_configs_file:s0
+/etc/permissions/ 0755 0:2000 u:object_r:vendor_configs_file:s0
+/etc/selinux/ 0755 0:2000 u:object_r:vendor_configs_file:s0
+/etc/vintf/ 0755 0:2000 u:object_r:vendor_configs_file:s0
+/etc/vintf/manifest/ 0755 0:2000 u:object_r:vendor_file:s0
+/lib/ 0755 0:2000 u:object_r:vendor_file:s0
+/lib/egl/ 0755 0:2000 u:object_r:same_process_hal_file:s0
+/lib/hw/ 0755 0:2000 u:object_r:vendor_hal_file:s0
+/lib/modules/ 0755 0:2000 u:object_r:vendor_file:s0
+/lib/modules/onyx-6.18/ 0755 0:2000 u:object_r:vendor_file:s0
+/lib64/ 0755 0:2000 u:object_r:vendor_file:s0
+/lib64/egl/ 0755 0:2000 u:object_r:vendor_file:s0
+/lib64/hw/ 0755 0:2000 u:object_r:vendor_file:s0
+
+# Vendor APEXes: AIDL audio, camera provider (libcamera), allocator and
+# stable-C mapper (minigbm), HWC3 composer (drm_hwcomposer), lights.
+/apex/com.android.hardware.audio.onyx.apex 0644 0:0 u:object_r:vendor_apex_file:s0
+/apex/com.android.hardware.camera.provider.onyx.apex 0644 0:0 u:object_r:vendor_apex_file:s0
+/apex/com.android.hardware.graphics.allocator.onyx.apex 0644 0:0 u:object_r:vendor_apex_file:s0
+/apex/com.android.hardware.graphics.composer.drm_hwcomposer.apex 0644 0:0 u:object_r:vendor_apex_file:s0
+/apex/com.android.hardware.light.onyx.apex 0644 0:0 u:object_r:vendor_apex_file:s0
+
+# Mesa (Panfrost) and its gralloc0 module, for both ABIs.
+/lib64/egl/libEGL_mesa.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib64/egl/libGLESv1_CM_mesa.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib64/egl/libGLESv2_mesa.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib64/hw/gralloc.onyx618.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib64/libgallium_dri.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib64/libglapi.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib/egl/libEGL_mesa.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib/egl/libGLESv1_CM_mesa.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib/egl/libGLESv2_mesa.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib/hw/gralloc.onyx618.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib/libgallium_dri.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/lib/libglapi.so 0644 0:0 u:object_r:same_process_hal_file:s0
+/etc/init/init.onyx.graphics.rc 0644 0:0 u:object_r:vendor_configs_file:s0
+# No module can install it: system/sepolicy's vendor_service_contexts has
+# the path (device/amazon/onyx-g3/graphics/vendor_service_contexts).
+/etc/selinux/vendor_service_contexts 0644 0:0 u:object_r:vendor_service_contexts_file:s0 graphics/vendor_service_contexts
+
+# Audio: the configuration of the AIDL audio HAL. The stock HIDL audio service
+# has no client on G3, so no primary HAL for it is installed (test 406).
+/etc/audio_effects_config.xml 0644 0:0 u:object_r:vendor_configs_file:s0
+/etc/audio_policy_configuration.xml 0644 0:0 u:object_r:vendor_configs_file:s0
+/etc/audio_policy_volumes.xml 0644 0:0 u:object_r:vendor_configs_file:s0
+/etc/default_volume_tables.xml 0644 0:0 u:object_r:vendor_configs_file:s0
+/etc/vintf/manifest/android.hardware.audio.usb-onyx.xml 0644 0:0 u:object_r:vendor_configs_file:s0
+
+# Camera: MediaTek's HAL server disabled, device nodes for the provider.
+/etc/init/camerahalserver.rc 0644 0:0 u:object_r:vendor_configs_file:s0
+/etc/ueventd.rc 0644 0:0 u:object_r:vendor_configs_file:s0
+
+# Video: the stock vpud with ION on the VCU, no OMX.MTK video codecs.
+/lib/libvcu_ion_shim.so 0644 0:0 u:object_r:vendor_file:s0
+/etc/init/vpud.rc 0644 0:0 u:object_r:vendor_configs_file:s0
+/etc/media_codecs_mediatek_video.xml 0644 0:0 u:object_r:vendor_configs_file:s0
+
+# Wi-Fi: the supplicant's HIDL library from AOSP's VNDK v29 snapshot
+# (tools/make-onyx-supplicant-prebuilt.sh; a module would clash with AOSP's
+# vendor variant of the library) and the shim it needs.
+/lib/android.hardware.wifi.supplicant@1.2.so 0644 0:0 u:object_r:vendor_file:s0 wifi/prebuilt/android.hardware.wifi.supplicant@1.2.so
+/lib/libonyx_hidl_shim.so 0644 0:0 u:object_r:vendor_file:s0
+
+# Connectivity modules for the 6.18 kernel, from MediaTek's GPL sources
+# (the prebuilt kernel project's vendor-modules/,
+# tools/make-onyx-g3-kernel-prebuilts.py), which
+# init.onyx.rc binds over the stock 4.14 ones.
+/lib/modules/onyx-6.18/bt_drv.ko 0644 0:0 u:object_r:vendor_file:s0 ${ONYX_CONN_MODULES}/bt_drv.ko
+/lib/modules/onyx-6.18/wlan_drv_gen4m.ko 0644 0:0 u:object_r:vendor_file:s0 ${ONYX_CONN_MODULES}/wlan_drv_gen4m.ko
+/lib/modules/onyx-6.18/wmt_chrdev_wifi.ko 0644 0:0 u:object_r:vendor_file:s0 ${ONYX_CONN_MODULES}/wmt_chrdev_wifi.ko
+/lib/modules/onyx-6.18/wmt_drv.ko 0644 0:0 u:object_r:vendor_file:s0 ${ONYX_CONN_MODULES}/wmt_drv.ko
+
+# Features that the stock Android 9 handheld_core_hardware.xml lacks.
+/etc/permissions/onyx_g3_features.xml 0644 0:0 u:object_r:vendor_configs_file:s0

@@ -1,0 +1,65 @@
+Subject: [PATCH] android: mm: generic: Skip minigbm reserved region descriptor
+
+minigbm's allocator for the AIDL allocator and the stable-C mapper adds a
+descriptor for a reserved (metadata) region after the planes' descriptors
+of each handle. The generic CameraBuffer took it for a second buffer and
+failed with "Discontiguous planes are not supported" (onyx test 401). Ask
+minigbm's gralloc0 module how many descriptors belong to the planes.
+
+---
+ src/android/mm/generic_camera_buffer.cpp | 23 +++++++++++++++++------
+ 1 file changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
+index dffb6df..c891310 100644
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -118,12 +118,25 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 		return;
+ 	}
+ 
++	/*
++	 * minigbm describes its buffers. Its handles may carry, after the
++	 * planes' descriptors, one for a reserved (metadata) region that is
++	 * not part of the image: its allocator for the AIDL allocator and the
++	 * stable-C mapper always adds it. Look only at the planes'
++	 * descriptors then.
++	 */
++	CrosGralloc0BufferInfo layout = {};
++	const bool haveLayout = crosBufferInfo(camera3Buffer, &layout) &&
++				layout.numFds > 0 &&
++				layout.numFds <= camera3Buffer->numFds;
++	const int numFds = haveLayout ? layout.numFds : camera3Buffer->numFds;
++
+ 	/*
+ 	 * As Android doesn't offer an API to query buffer layouts, assume for
+ 	 * now that the buffer is backed by a single dmabuf, with planes being
+ 	 * stored contiguously.
+ 	 */
+-	for (int i = 0; i < camera3Buffer->numFds; i++) {
++	for (int i = 0; i < numFds; i++) {
+ 		if (camera3Buffer->data[i] == -1 || camera3Buffer->data[i] == fd_ ||
+ 		    (fd_ != -1 && sameFile(camera3Buffer->data[i], fd_)))
+ 			continue;
+@@ -154,15 +167,13 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 	planeInfo_.resize(numPlanes);
+ 
+ 	/* Use the gralloc's layout of multi-planar buffers when it has one. */
+-	CrosGralloc0BufferInfo layout = {};
+-	const bool haveLayout = numPlanes > 1 &&
+-				crosBufferInfo(camera3Buffer, &layout) &&
+-				layout.numFds == static_cast<int>(numPlanes);
++	const bool havePlaneLayout = numPlanes > 1 && haveLayout &&
++				     layout.numFds == static_cast<int>(numPlanes);
+ 
+ 	unsigned int offset = 0;
+ 	for (unsigned int i = 0; i < numPlanes; ++i) {
+ 		unsigned int stride = info.stride(size.width, i, 1u);
+-		if (haveLayout) {
++		if (havePlaneLayout) {
+ 			stride = layout.stride[i];
+ 			offset = layout.offset[i];
+ 		}
+-- 
+2.56.1
+

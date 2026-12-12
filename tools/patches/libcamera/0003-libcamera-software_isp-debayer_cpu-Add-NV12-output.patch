@@ -1,0 +1,207 @@
+From db35c1fc48d6f37ff8133c25dc41197be9d8205b Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 14:30:33 +0900
+Subject: [PATCH 03/11] libcamera: software_isp: debayer_cpu: Add NV12 output
+
+Android's camera HAL needs NV12 (or NV21) for the mandatory YUV_420_888 and
+IMPLEMENTATION_DEFINED streams, and the CPU debayer only wrote RGB. Debayer
+each line pair into XRGB8888 line buffers and convert them to two Y lines
+and one CbCr line (full-range BT.601, which the simple pipeline reports as
+sYCC for YUV formats; 2x2 averaged chroma). The CbCr plane is the second
+buffer plane, or follows the Y plane in a single-plane buffer.
+---
+ src/libcamera/software_isp/debayer_cpu.cpp | 73 ++++++++++++++++++++--
+ src/libcamera/software_isp/debayer_cpu.h   |  2 +
+ 2 files changed, 69 insertions(+), 6 deletions(-)
+
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 1df6811..0a8ef31 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -62,9 +62,34 @@ private:
+ 	unsigned int lineBufferPadding_;
+ 	unsigned int lineBufferIndex_;
+ 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
++	std::vector<uint8_t> rgbLines_[2]; /* XRGB8888 lines for NV12 output */
+ 	bool enableInputMemcpy_;
+ };
+ 
++/*
++ * Convert two XRGB8888 lines to two Y lines and one interleaved CbCr line,
++ * full-range BT.601 (sYCC, as the simple pipeline reports for YUV formats).
++ * Chroma is the average of each 2x2 block.
++ */
++static void xrgbToNV12(const uint8_t *l0, const uint8_t *l1, uint8_t *y0,
++		       uint8_t *y1, uint8_t *uv, unsigned int width)
++{
++	for (unsigned int x = 0; x < width; x += 2) {
++		const uint8_t *p = l0 + 4 * x, *q = l1 + 4 * x;
++
++		y0[x] = (77 * p[2] + 150 * p[1] + 29 * p[0] + 128) >> 8;
++		y0[x + 1] = (77 * p[6] + 150 * p[5] + 29 * p[4] + 128) >> 8;
++		y1[x] = (77 * q[2] + 150 * q[1] + 29 * q[0] + 128) >> 8;
++		y1[x + 1] = (77 * q[6] + 150 * q[5] + 29 * q[4] + 128) >> 8;
++
++		int b = p[0] + p[4] + q[0] + q[4];
++		int g = p[1] + p[5] + q[1] + q[5];
++		int r = p[2] + p[6] + q[2] + q[6];
++		uv[x] = 128 + ((-43 * r - 85 * g + 128 * b) >> 10);
++		uv[x + 1] = 128 + ((128 * r - 107 * g - 21 * b) >> 10);
++	}
++}
++
+ /**
+  * \brief Construct a DebayerCpuThread object
+  * \param[in] debayer pointer back to the DebayerCpuObject this thread belongs to
+@@ -461,7 +486,8 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ 						   formats::ARGB8888,
+ 						   formats::BGR888,
+ 						   formats::XBGR8888,
+-						   formats::ABGR8888 };
++						   formats::ABGR8888,
++						   formats::NV12 };
+ 
+ 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 ||
+ 	     bayerFormat.bitDepth == 12 || bayerFormat.bitDepth == 14) &&
+@@ -512,6 +538,11 @@ int DebayerCpu::getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &c
+ 		return 0;
+ 	}
+ 
++	if (outputFormat == formats::NV12) {
++		config.bpp = 8; /* Y plane; the CbCr plane follows */
++		return 0;
++	}
++
+ 	LOG(Debayer, Info)
+ 		<< "Unsupported output format " << outputFormat.toString();
+ 	return -EINVAL;
+@@ -568,6 +599,7 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ 	};
+ 
+ 	switch (outputFormat) {
++	case formats::NV12:
+ 	case formats::XRGB8888:
+ 	case formats::ARGB8888:
+ 		addAlphaByte = true;
+@@ -716,6 +748,11 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 		return -EINVAL;
+ 
+ 	ccmEnabled_ = ccmEnabled;
++	yuvOutput_ = outputCfg.pixelFormat == formats::NV12;
++	if (yuvOutput_ && inputConfig_.patternSize.height != 2) {
++		LOG(Debayer, Error) << "NV12 needs a Bayer pattern height of 2";
++		return -EINVAL;
++	}
+ 
+ 	/*
+ 	 * Lookup tables must be initialized because the initial value is used for
+@@ -776,6 +813,9 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
+ 		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
+ 			lineBuffers_[i].resize(lineBufferLength_);
+ 	}
++
++	for (auto &line : rgbLines_)
++		line.resize(debayer_->yuvOutput_ ? debayer_->window_.width * 4 : 0);
+ }
+ 
+ /*
+@@ -813,6 +853,9 @@ DebayerCpu::strideAndFrameSize(const PixelFormat &outputFormat, const Size &size
+ 	/* round up to multiple of 8 for 64 bits alignment */
+ 	unsigned int stride = (size.width * config.bpp / 8 + 7) & ~7;
+ 
++	if (outputFormat == formats::NV12)
++		return std::make_tuple(stride, stride * (size.height + (size.height + 1) / 2));
++
+ 	return std::make_tuple(stride, stride * size.height);
+ }
+ 
+@@ -895,6 +938,8 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 	unsigned int yEnd = yEnd_;
+ 	/* Holds [0] previous- [1] current- [2] next-line */
+ 	const uint8_t *linePointers[3];
++	const bool yuv = debayer_->yuvOutput_;
++	uint8_t *uv = yuv ? debayer_->outputUV_ + yStart_ / 2 * outputStride : nullptr;
+ 
+ 	/* [x] becomes [x - 1] after initial shiftLinePointers() call */
+ 	if (window.y + yStart_) {
+@@ -925,13 +970,18 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+-		debayer_->debayer0(dst, linePointers);
++		debayer_->debayer0(yuv ? rgbLines_[0].data() : dst, linePointers);
+ 		src += inputStride;
+ 		dst += outputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+-		debayer_->debayer1(dst, linePointers);
++		debayer_->debayer1(yuv ? rgbLines_[1].data() : dst, linePointers);
++		if (yuv) {
++			xrgbToNV12(rgbLines_[0].data(), rgbLines_[1].data(),
++				   dst - outputStride, dst, uv, window.width);
++			uv += outputStride;
++		}
+ 		src += inputStride;
+ 		dst += outputStride;
+ 	}
+@@ -940,14 +990,19 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, yEnd, linePointers, threadIndex_);
+-		debayer_->debayer0(dst, linePointers);
++		debayer_->debayer0(yuv ? rgbLines_[0].data() : dst, linePointers);
+ 		src += inputStride;
+ 		dst += outputStride;
+ 
+ 		shiftLinePointers(linePointers, src);
+ 		/* next line may point outside of src, use prev. */
+ 		linePointers[2] = linePointers[0];
+-		debayer_->debayer1(dst, linePointers);
++		debayer_->debayer1(yuv ? rgbLines_[1].data() : dst, linePointers);
++		if (yuv) {
++			xrgbToNV12(rgbLines_[0].data(), rgbLines_[1].data(),
++				   dst - outputStride, dst, uv, window.width);
++			uv += outputStride;
++		}
+ 		src += inputStride;
+ 		dst += outputStride;
+ 	}
+@@ -1120,6 +1175,11 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 
+ 	stats_->startFrame(frame);
+ 
++	if (yuvOutput_)
++		outputUV_ = out.planes().size() > 1
++				    ? out.planes()[1].data()
++				    : out.planes()[0].data() + outputConfig_.stride * window_.height;
++
+ 	workPendingMutex_.lock();
+ 	workPending_ = (1 << threads_.size()) - 1;
+ 	workPendingMutex_.unlock();
+@@ -1136,7 +1196,8 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		});
+ 	}
+ 
+-	metadata.planes()[0].bytesused = out.planes()[0].size();
++	for (unsigned int i = 0; i < metadata.planes().size() && i < out.planes().size(); i++)
++		metadata.planes()[i].bytesused = out.planes()[i].size();
+ 
+ 	dmaSyncers.clear();
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index cca1faa..2dd368e 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -161,6 +161,8 @@ private:
+ 	Rectangle window_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
++	bool yuvOutput_ = false; /* NV12: debayer to XRGB8888 lines, then convert */
++	uint8_t *outputUV_ = nullptr; /* NV12 UV plane of the frame being processed */
+ 
+ 	static constexpr unsigned int kMinThreads = 1;
+ 	static constexpr unsigned int kMaxThreads = 8;
+-- 
+2.56.0
+

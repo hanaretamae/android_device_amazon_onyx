@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: CC0-1.0
+# libcamera's Android HAL needs an entry for each internal camera (else it
+# skips it). The DT's orientation and rotation take precedence.
+cameras:
+  "/base/soc/i2c@1100f000/camera@10":
+    location: back
+    rotation: 270
+  "/base/soc/i2c@1100f000/camera@17":
+    location: front
+    rotation: 90

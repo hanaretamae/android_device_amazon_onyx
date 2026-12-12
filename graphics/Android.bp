@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The display buffer HALs for the stock Fire OS 7 vendor (VNDK 28), in the
+// current AOSP form (docs/PORTING_PLAN.md, G3-u Step 2a, 2026-12-04):
+// minigbm's AIDL allocator and stable-C mapper (IMapper 5) in one vendor
+// APEX, as AOSP's own com.google.cf.gralloc
+// (device/google/cuttlefish/guest/hals/gralloc). The APEX carries the
+// Android 17 libraries they need (libdrm, libgralloctypes, libhidlbase,
+// ...), so none of them goes to the stock /vendor/lib, where the stock
+// blobs would load them in place of the VNDK 28 copies. Its linker
+// namespace is visible, so that libui loads the mapper from the APEX in
+// every process (32-bit apps too: compile_multilib "both").
+//
+// gralloc.onyx618 is the gralloc0 module for Mesa only (cros_api, see
+// BOARD_MESA3D_NO_IMAPPER4 in BoardConfig.mk). Mesa loads it in the sphal
+// namespace, which resolves from /vendor/lib and VNDK 28, so it links
+// libdrm, libcutils, libdmabufheap and libc++ statically and needs only
+// LLNDK libraries. The camera provider's APEX carries a copy for libcamera
+// (libhardware loads HAL modules only from the caller's own APEX). It is the same minigbm code (with the patches in
+// tools/patches/lineage-24/minigbm-*), and the buffers it reads are the
+// allocator's cros_gralloc_handle.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+genrule {
+    name: "gen-com.android.hardware.graphics.allocator.onyx.rc",
+    srcs: [":allocator.minigbm.rc"],
+    out: ["com.android.hardware.graphics.allocator.onyx.rc"],
+    cmd: "sed -E 's%/vendor/bin/%/apex/com.android.hardware.graphics.allocator.onyx/bin/%' $(in) > $(out)",
+}
+
+prebuilt_etc {
+    name: "com.android.hardware.graphics.allocator.onyx.rc",
+    src: ":gen-com.android.hardware.graphics.allocator.onyx.rc",
+    installable: false,
+}
+
+linker_config {
+    name: "com.android.hardware.graphics.allocator.onyx-linker-config",
+    src: "apex_linkerconfig.json",
+    installable: false,
+}
+
+apex {
+    name: "com.android.hardware.graphics.allocator.onyx",
+    manifest: "apex_manifest.json",
+    file_contexts: "file_contexts",
+    key: "com.android.hardware.key",
+    certificate: ":com.android.hardware.certificate",
+    updatable: false,
+    vendor: true,
+    compile_multilib: "both",
+
+    binaries: ["android.hardware.graphics.allocator-service.minigbm"],
+    native_shared_libs: ["mapper.minigbm"],
+    prebuilts: [
+        "allocator.minigbm.xml",
+        "mapper.minigbm.xml",
+        "com.android.hardware.graphics.allocator.onyx.rc",
+        "com.android.hardware.graphics.allocator.onyx-linker-config",
+    ],
+}
+
+cc_library_shared {
+    name: "gralloc.onyx618",
+    defaults: [
+        "minigbm_defaults",
+        // cros_gralloc includes the AIDL graphics.common types.
+        "android.hardware.graphics.common-ndk_static",
+    ],
+    vendor: true,
+    relative_install_path: "hw",
+
+    srcs: [
+        ":minigbm_core_files",
+        ":minigbm_gralloc_common_files",
+        ":minigbm_gralloc0_files",
+    ],
+    // libminigbm_gralloc's (generic) flags.
+    cflags: ["-DHAS_DMABUF_SYSTEM_HEAP"],
+    header_libs: [
+        "libhardware_headers",
+        "libnativebase_headers",
+        "libsystem_headers",
+        "minigbm_headers",
+    ],
+    static_libs: [
+        "libarect",
+        "libbase",
+        "libcutils",
+        "libdmabufheap",
+        "libdrm",
+    ],
+    shared_libs: [
+        "liblog",
+        "libnativewindow",
+        "libsync",
+    ],
+    stl: "libc++_static",
+}
+
+prebuilt_etc {
+    name: "init.onyx.graphics.rc",
+    src: "init.onyx.graphics.rc",
+    sub_dir: "init",
+    vendor: true,
+}

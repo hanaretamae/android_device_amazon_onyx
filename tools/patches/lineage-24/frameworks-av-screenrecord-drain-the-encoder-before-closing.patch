@@ -1,0 +1,93 @@
+Subject: [PATCH] screenrecord: Drain the encoder before closing the recording
+
+Stopping the output loop at the time limit can omit frames that the
+encoder already accepted. Stop the virtual display, signal end of input,
+and continue collecting output until EOS. Bound the drain wait and
+preserve its error after closing the muxer.
+
+
+---
+diff --git a/cmds/screenrecord/screenrecord.cpp b/cmds/screenrecord/screenrecord.cpp
+--- a/cmds/screenrecord/screenrecord.cpp
++++ b/cmds/screenrecord/screenrecord.cpp
+@@ -575,7 +575,7 @@
+  * The muxer must *not* have been started before calling.
+  */
+ static status_t runEncoder(const sp<MediaCodec>& encoder, AMediaMuxer* muxer, FILE* rawFp,
+-                           const sp<IBinder>& virtualDpy, ui::DisplayState displayState) {
++                           sp<IBinder>& virtualDpy, ui::DisplayState displayState) {
+     static int kTimeout = 250000;   // be responsive on signal
+     status_t err;
+     ssize_t trackIdx = -1;
+@@ -596,8 +596,10 @@
+         return err;
+     }
+ 
+-    // Run until we're signaled.
+-    while (!gStopRequested) {
++    const int64_t kDrainTimeoutNsec = seconds_to_nanoseconds(12);
++    int64_t drainDeadlineNsec = 0;
++    bool receivedEos = false;
++    while (!receivedEos) {
+         size_t bufIndex, offset, size;
+         int64_t ptsUsec;
+         uint32_t flags;
+@@ -607,12 +609,23 @@
+             firstFrame = false;
+         }
+ 
+-        if (systemTime(CLOCK_MONOTONIC) > endWhenNsec) {
++        const auto nowNsec = systemTime(CLOCK_MONOTONIC);
++        if (drainDeadlineNsec == 0 && (gStopRequested || nowNsec > endWhenNsec)) {
+             if (gVerbose) {
+-                printf("Time limit reached\n");
++                printf("Stopping input and draining encoder\n");
+                 fflush(stdout);
+             }
+-            break;
++            SurfaceComposerClient::destroyVirtualDisplay(virtualDpy);
++            virtualDpy.clear();
++            err = encoder->signalEndOfInputStream();
++            if (err != NO_ERROR) {
++                fprintf(stderr, "Unable to signal encoder end of stream (err=%d)\n", err);
++                return err;
++            }
++            drainDeadlineNsec = systemTime(CLOCK_MONOTONIC) + kDrainTimeoutNsec;
++        } else if (drainDeadlineNsec != 0 && nowNsec > drainDeadlineNsec) {
++            fprintf(stderr, "Timed out draining encoder\n");
++            return android::TIMED_OUT;
+         }
+ 
+         ALOGV("Calling dequeueOutputBuffer");
+@@ -634,7 +647,9 @@
+                 ALOGV("Got data in buffer %zu, size=%zu, pts=%" PRId64,
+                         bufIndex, size, ptsUsec);
+ 
+-                updateDisplayProjection(virtualDpy, displayState);
++                if (virtualDpy != nullptr) {
++                    updateDisplayProjection(virtualDpy, displayState);
++                }
+ 
+                 // If the virtual display isn't providing us with timestamps,
+                 // use the current time.  This isn't great -- we could get
+@@ -691,7 +706,7 @@
+             if ((flags & MediaCodec::BUFFER_FLAG_EOS) != 0) {
+                 // Not expecting EOS from SurfaceFlinger.  Go with it.
+                 ALOGI("Received end-of-stream");
+-                gStopRequested = true;
++                receivedEos = true;
+             }
+             break;
+         case -EAGAIN:                       // INFO_TRY_AGAIN_LATER
+@@ -1095,7 +1110,10 @@
+     if (muxer != NULL) {
+         // If we don't stop muxer explicitly, i.e. let the destructor run,
+         // it may hang (b/11050628).
+-        err = AMediaMuxer_stop(muxer);
++        const status_t stopErr = AMediaMuxer_stop(muxer);
++        if (err == NO_ERROR) {
++            err = stopErr;
++        }
+     } else if (rawFp != stdout) {
+         fclose(rawFp);
+     }

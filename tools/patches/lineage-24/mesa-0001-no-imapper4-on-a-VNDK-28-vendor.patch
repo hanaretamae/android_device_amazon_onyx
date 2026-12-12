@@ -1,0 +1,15 @@
+diff --git a/android/Android.mk b/android/Android.mk
+index d5b4c10..0b4eaf6 100644
+--- a/android/Android.mk
++++ b/android/Android.mk
+@@ -96,7 +96,9 @@ MESON_LLVM_VERSION := $(LLVM_VERSION_MAJOR).0.0
+ LOCAL_SHARED_LIBRARIES += libLLVM$(LLVM_VERSION_MAJOR)
+ endif
+ 
+-ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 30; echo $$?), 0)
++# BOARD_MESA3D_NO_IMAPPER4=true: read buffers through gralloc0 (cros_api)
++# only, for a vendor whose VNDK has no android.hardware.graphics.mapper@4.0.
++ifeq ($(BOARD_MESA3D_NO_IMAPPER4)$(shell test $(PLATFORM_SDK_VERSION) -ge 30; echo $$?), 0)
+ LOCAL_SHARED_LIBRARIES += \
+     android.hardware.graphics.mapper@4.0 \
+     libgralloctypes \

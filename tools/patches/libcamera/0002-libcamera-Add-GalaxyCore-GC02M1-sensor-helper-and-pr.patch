@@ -1,0 +1,68 @@
+From bb0658c2ad5fb466e4a6b26fb7d9f12ccb962e0a Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 02:38:33 +0900
+Subject: [PATCH 02/11] libcamera: Add GalaxyCore GC02M1 sensor helper and
+ properties
+
+The GC02M1 is a 1600x1200 RAW10 sensor (Amazon Fire HD 8 Plus 2020 rear
+camera). Its driver takes the analogue gain in 1/1024 units; the black
+level is about 64 at 10 bits (62 to 70 with the lens covered).
+---
+ src/ipa/libipa/camera_sensor_helper.cpp          | 16 ++++++++++++++++
+ .../sensor/camera_sensor_properties.cpp          | 13 +++++++++++++
+ 2 files changed, 29 insertions(+)
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 9457d62..c7edece 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -496,6 +496,22 @@ private:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ar0521", CameraSensorHelperAr0521)
+ 
++class CameraSensorHelperGc02m1 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperGc02m1()
++	{
++		/*
++		 * About 64 at 10 bits: with the lens covered the sensor gives
++		 * 62 to 70.
++		 */
++		blackLevel_ = 4096;
++		/* The driver's gain code is the gain in 1/1024 units. */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("gc02m1", CameraSensorHelperGc02m1)
++
+ class CameraSensorHelperGc05a2 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index 2804315..1a9aba5 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -106,6 +106,19 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 			},
+ 			.sensorDelays = { },
+ 		} },
++		{ "gc02m1", {
++			.unitCellSize = { 1750, 1750 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeColorBars, 1 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "gc05a2", {
+ 			.unitCellSize = { 1120, 1120 },
+ 			.testPatternModes = {
+-- 
+2.56.0
+

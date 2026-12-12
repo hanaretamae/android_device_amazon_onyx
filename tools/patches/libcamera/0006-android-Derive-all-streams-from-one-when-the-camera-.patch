@@ -1,0 +1,117 @@
+From afdd654d43abdb4741b958a13dfc6765386e73b6 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 14:52:40 +0900
+Subject: [PATCH 06/11] android: Derive all streams from one when the camera
+ produces fewer
+
+The simple pipeline's software ISP produces one stream, and Android asks
+for at least a preview and a JPEG stream, which the HAL could not
+configure. When the camera cannot produce the requested set, produce only
+the largest stream and map the others onto it: YUV streams are scaled by
+the YUV post-processor and the JPEG stream is encoded from it. Mapped
+streams may then have an Internal source, and a YUV destination buffer has
+the size of its Android stream rather than of its source.
+---
+ src/android/camera_device.cpp | 51 ++++++++++++++++++++++++++++++++++-
+ src/android/camera_stream.cpp | 15 +++++++++--
+ 2 files changed, 63 insertions(+), 3 deletions(-)
+
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 80ff248..b4a4ede 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -704,6 +704,54 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		streamConfigs[index].streams.push_back({ jpegStream, type });
+ 	}
+ 
++	/*
++	 * A camera may produce fewer streams than requested (the simple
++	 * pipeline's software ISP produces one). Then produce only the largest
++	 * stream and derive the others from it: YUV streams are scaled and the
++	 * JPEG stream is encoded by the post-processors.
++	 */
++	if (streamConfigs.size() > 1) {
++		std::unique_ptr<CameraConfiguration> probe =
++			camera_->generateConfiguration();
++		for (const auto &streamConfig : streamConfigs)
++			probe->addConfiguration(streamConfig.config);
++
++		if (probe->validate() != CameraConfiguration::Valid ||
++		    probe->size() != streamConfigs.size()) {
++			auto largest = std::max_element(
++				streamConfigs.begin(), streamConfigs.end(),
++				[](const Camera3StreamConfig &a, const Camera3StreamConfig &b) {
++					return a.config.size.width * a.config.size.height <
++					       b.config.size.width * b.config.size.height;
++				});
++
++			Camera3StreamConfig merged = std::move(*largest);
++			for (auto &streamConfig : streamConfigs) {
++				if (&streamConfig == &*largest)
++					continue;
++				for (auto &stream : streamConfig.streams) {
++					stream.type = CameraStream::Type::Mapped;
++					merged.streams.push_back(stream);
++				}
++			}
++
++			/* The source buffers are read by software. */
++			if (merged.streams[0].type == CameraStream::Type::Direct)
++				merged.streams[0].stream->usage |= GRALLOC_USAGE_SW_READ_OFTEN;
++			for (auto &stream : merged.streams)
++				if (stream.type == CameraStream::Type::Mapped)
++					stream.stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
++
++			LOG(HAL, Info) << "The camera cannot produce "
++				       << streamConfigs.size() << " streams; "
++				       << merged.config.toString()
++				       << " is the source of all";
++
++			streamConfigs.clear();
++			streamConfigs.push_back(std::move(merged));
++		}
++	}
++
+ 	sortCamera3StreamConfigs(streamConfigs, jpegStream);
+ 	for (const auto &streamConfig : streamConfigs) {
+ 		config->addConfiguration(streamConfig.config);
+@@ -723,7 +771,8 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			 * be used when constructing the subsequent mapped
+ 			 * streams.
+ 			 */
+-			if (stream.type == CameraStream::Type::Direct)
++			if (stream.type == CameraStream::Type::Direct ||
++			    stream.type == CameraStream::Type::Internal)
+ 				sourceStream = &streams_.back();
+ 		}
+ 	}
+diff --git a/src/android/camera_stream.cpp b/src/android/camera_stream.cpp
+index 7da01dc..ad26703 100644
+--- a/src/android/camera_stream.cpp
++++ b/src/android/camera_stream.cpp
+@@ -182,9 +182,20 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ 		streamBuffer->fence.reset();
+ 	}
+ 
+-	const StreamConfiguration &output = configuration();
++	/*
++	 * A YUV destination has the size of the Android stream, which may be
++	 * smaller than its source (scaled by the post-processor). JPEG is
++	 * mapped as the source's format and size.
++	 */
++	const StreamConfiguration &source = configuration();
++	PixelFormat dstFormat = source.pixelFormat;
++	Size dstSize = source.size;
++	if (cameraDevice_->capabilities()->toPixelFormat(camera3Stream_->format) == formats::NV12) {
++		dstFormat = formats::NV12;
++		dstSize = Size(camera3Stream_->width, camera3Stream_->height);
++	}
+ 	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
+-		*streamBuffer->camera3Buffer, output.pixelFormat, output.size,
++		*streamBuffer->camera3Buffer, dstFormat, dstSize,
+ 		PROT_READ | PROT_WRITE);
+ 	if (!streamBuffer->dstBuffer->isValid()) {
+ 		LOG(HAL, Error) << "Failed to create destination buffer";
+-- 
+2.56.0
+

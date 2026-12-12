@@ -1,0 +1,109 @@
+; SPDX-License-Identifier: Apache-2.0
+;
+; Rules for the stock Fire OS 7 vendor policy (platform 28.0.0), which the
+; system cannot change. init compiles this file together with the vendor
+; policy (/system_ext/etc/selinux/mapping/<version>.compat.cil,
+; system/core/init/selinux.cpp), so vendor types can be named here.
+;
+; Android 13's domain.te adds "allowxperm domain fs_type:file ioctl ...",
+; which limits every ioctl on fs_type files to the listed commands. The
+; Android 9 vendor allows plain ioctl on /proc/ged (MediaTek GPU, ioctl
+; type 'g' = 0x67) to its GPU users; keep those commands allowed. This only
+; narrows ioctl permission; the domain still needs the vendor's allow rule.
+(allowx domain proc_ged (ioctl file ((range 0x6700 0x67ff))))
+
+; The software codecs run in mediaswcodec (split from mediacodec in Android
+; 10), which the Android 9 vendor policy does not know. With
+; debug.stagefright.c2-poolmask (device.mk) they allocate linear buffers from
+; gralloc, whose MediaTek mapper opens /proc/ged in the codec process. Give
+; mediaswcodec the access the vendor gives mediacodec_28_0_0.
+(allow mediaswcodec proc_ged (file (ioctl read write getattr open)))
+
+; init bind-mounts /system/etc/fstab.mt8168 over the vendor fstab
+; (rootdir/etc/init.onyx.rc).
+(allow init vendor_configs_file (file (mounton)))
+
+; The MediaTek and Amazon vendor properties (ro.mtk_*, mediatek.wlan.*,
+; ro.sf.hwrotation, ro.wlan.mtk.wifi.5g, ...) have no label in Android 13
+; and fall back to default_prop. Let the vendor services read them, and let
+; nvram_daemon set ro.wlan.mtk.wifi.5g (the 5 GHz Wi-Fi capability).
+(allow domain default_prop (file (read getattr map open)))
+(allow nvram_daemon default_prop (property_service (set)))
+
+; Platform services that read vendor properties the Android 9 vendor set.
+(allow audioserver vendor_default_prop (file (read getattr map open)))
+(allow surfaceflinger vendor_default_prop (file (read getattr map open)))
+(allow surfaceflinger proc_gpufreq (dir (search)))
+(allow surfaceflinger proc_gpufreq (file (read getattr open)))
+
+; The vendor audio HAL reads audio properties and writes to a pipe that
+; audioserver passes it.
+(allow hal_audio_default audio_prop (file (read getattr map open)))
+(allow hal_audio_default audioserver (fifo_file (write)))
+
+; vold triggers uevents for the microSD card; wmt_loader sets up the
+; connectivity firmware's debug node.
+(allow vold sysfs_mmcblk (file (write)))
+(allow wmt_loader proc_wmtdbg (file (setattr)))
+
+; /proc/idme (proc_idme is one of the Amazon platform types mapped below).
+(genfscon proc /idme (u object_r proc_idme ((s0) (s0))))
+
+; The USB Type-C extcon device. Android 13 expects extcon nodes to be
+; sysfs_extcon (system_server reads the cable state); this path is not
+; covered by the platform genfs_contexts.
+(genfscon sysfs /devices/platform/odm/odm:extcon_usb_typec/extcon (u object_r sysfs_extcon ((s0) (s0))))
+
+; Amazon's Android 9 platform policy declared these public types in addition
+; to AOSP's, and mapped each to its versioned attribute. The stock vendor's
+; plat_pub_versioned.cil declares the types and attributes, and the vendor
+; policy gives the _28_0_0 attributes their attributes and rules (for
+; example amzn_xo_prop_28_0_0 is a property_type), but Android 13's AOSP
+; 28.0 mapping does not tie the types to them. Without that, init cannot
+; relabel the amzn_xo_prop property area in enforcing mode and aborts.
+(typeattributeset acenna_lib_file_28_0_0 (acenna_lib_file))
+(typeattributeset amzn_hal_camportal_default_28_0_0 (amzn_hal_camportal_default))
+(typeattributeset amzn_xo_prop_28_0_0 (amzn_xo_prop))
+(typeattributeset ledcontroller_28_0_0 (ledcontroller))
+(typeattributeset logd_tmpfs_28_0_0 (logd_tmpfs))
+(typeattributeset partner_app_28_0_0 (partner_app))
+(typeattributeset perfprofd_28_0_0 (perfprofd))
+(typeattributeset perfprofd_data_file_28_0_0 (perfprofd_data_file))
+(typeattributeset perfprofd_exec_28_0_0 (perfprofd_exec))
+(typeattributeset perfprofd_service_28_0_0 (perfprofd_service))
+(typeattributeset proc_idme_28_0_0 (proc_idme))
+(typeattributeset restricted_app_28_0_0 (restricted_app))
+(typeattributeset service_app_28_0_0 (service_app))
+(typeattributeset thermalserviced_28_0_0 (thermalserviced))
+(typeattributeset thermalserviced_exec_28_0_0 (thermalserviced_exec))
+(typeattributeset tv_config_file_28_0_0 (tv_config_file))
+(typeattributeset untrustedd_28_0_0 (untrustedd))
+
+; Test only (U-14, rootdir/etc/init.onyx-conn.rc): init bind-mounts the
+; connectivity modules from /system/etc/onyx/conn-modules over the stock
+; /vendor/lib/modules files, and the vendor rc files insmod them, which init
+; runs in vendor_init. The bind-mounted files keep their system_file label.
+(allow init vendor_file (file (mounton)))
+(allow vendor_init system_file (file (read open getattr)))
+(allow vendor_init system_file (system (module_load)))
+
+; Linux 6.18 checks "system { firmware_load }" for every firmware file it
+; loads (selinux_kernel_read_file()). The connectivity firmware under
+; /vendor/firmware is loaded by kernel threads (mtk_wmtd, wmt_loader; test
+; 272), and with no file (sysfs fallback) against the kernel itself. 4.14
+; does not check it.
+(allow kernel vendor_file (system (firmware_load)))
+(allow kernel kernel (system (firmware_load)))
+
+; 6.18 mainline sysfs paths observed in test 272. Use the existing types
+; so healthd and system_suspend retain their standard read permissions.
+(genfscon sysfs /devices/platform/soc/1000d000.pwrap/1000d000.pwrap:pmic/mt6357-battery/power_supply (u object_r sysfs_batteryinfo ((s0) (s0))))
+(genfscon sysfs /devices/platform/soc/11007000.i2c/i2c-0/0-0034/mt6370-tcpc.7.auto/power_supply (u object_r sysfs_batteryinfo ((s0) (s0))))
+(genfscon sysfs /devices/platform/soc/11201000.usb/wakeup (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs /devices/platform/soc/11230000.mmc/mmc_host (u object_r sysfs_mmcblk ((s0) (s0))))
+(allow storaged sysfs_mmcblk (file (getattr open read)))
+
+; The stock HIDL HAL service domains open a DRM node when onyx selects
+; the 6.18 minigbm allocator and drm_hwcomposer (tests 272 and 273).
+(allow hal_graphics_allocator_default dri_device (chr_file (getattr open read write ioctl map)))
+(allow hal_graphics_composer_default dri_device (chr_file (getattr open read write ioctl map)))

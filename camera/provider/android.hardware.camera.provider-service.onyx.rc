@@ -1,0 +1,17 @@
+# onyx (6.18): the camera provider from com.android.hardware.camera.provider.onyx
+# (Android.bp): libcamera's HAL as ICameraProvider/internal/0. It runs as
+# cameraserver with the system group for the CAMSV video nodes, which the
+# stock vendor's ueventd makes camera:system 0660; the 6.18 vendor image's
+# /vendor/etc/ueventd.rc gives the camera group the media controller, the
+# sub-devices and udmabuf (ueventd.camera.rc). libcamera's IPA module is in
+# etc/libcamera/ipa-modules (with its signature; the APEX's linker config
+# permits the directory), its tuning in etc/libcamera/ipa.
+service vendor.camera-provider-onyx /apex/com.android.hardware.camera.provider.onyx/bin/hw/android.hardware.camera.provider-service.onyx
+    class hal
+    user cameraserver
+    group audio camera input drmrpc graphics system
+    setenv LIBCAMERA_IPA_MODULE_PATH /apex/com.android.hardware.camera.provider.onyx/etc/libcamera/ipa-modules
+    setenv LIBCAMERA_IPA_CONFIG_PATH /apex/com.android.hardware.camera.provider.onyx/etc/libcamera/ipa
+    setenv LIBCAMERA_LOG_FILE syslog
+    setenv LIBCAMERA_LOG_LEVELS *:INFO
+    ioprio rt 4

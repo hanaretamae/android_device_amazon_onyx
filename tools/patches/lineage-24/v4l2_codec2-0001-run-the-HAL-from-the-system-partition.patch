@@ -1,0 +1,235 @@
+From 1f417165eb943d361544d725589b63bde716adfa Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 14:00:23 +0900
+Subject: [PATCH] service: Run the V4L2 Codec2 HAL from the system partition
+
+On onyx (LineageOS 24 on an Android 9 vendor with VNDK 28), the vendor
+has no Codec2 libraries. Build the AIDL service and its libraries for
+the system partition, as the platform software codec service is
+(LineageOS 20: tools/patches/lineage-20/v4l2_codec2-0002):
+
+- drop vendor: true from the components and V4L2 libraries;
+- build the service for the primary ABI, from /system/bin/hw, in the
+  software codec service's domain (the stock vendor policy has none for
+  it) and with the system group (the stock ueventd makes /dev/video*
+  camera:system 0660);
+- install its seccomp policy as /system/etc/seccomp_policy/
+  codec2.v4l2.policy (the platform software codec policy plus what the
+  V4L2 service uses: eventfd2 for V4L2Device's poll, libchrome);
+- declare IComponentStore/default in a framework VINTF fragment (a
+  vintf_fragment module: system filesystems take no vintf_fragments).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I0b6a96f322a41322c0a0b9a0e9303ba946a6dd55
+---
+ components/Android.bp                         |  1 -
+ service/Android.bp                            | 26 ++++++-
+ .../android.hardware.media.c2-service-v4l2.rc |  5 +-
+ ...android.hardware.media.c2-service-v4l2.xml |  2 +-
+ service/codec2.v4l2-arm64.policy              | 72 +++++++++++++++++++
+ service/service.cpp                           |  6 +-
+ v4l2/Android.bp                               |  1 -
+ 7 files changed, 101 insertions(+), 12 deletions(-)
+ create mode 100644 service/codec2.v4l2-arm64.policy
+
+diff --git a/components/Android.bp b/components/Android.bp
+index ecb5fed..2d54743 100644
+--- a/components/Android.bp
++++ b/components/Android.bp
+@@ -9,7 +9,6 @@ package {
+ 
+ cc_library {
+     name: "libv4l2_codec2_components",
+-    vendor: true,
+ 
+     defaults: [
+         "libcodec2-aidl-defaults",
+diff --git a/service/Android.bp b/service/Android.bp
+index 408f229..45bbaf6 100644
+--- a/service/Android.bp
++++ b/service/Android.bp
+@@ -13,7 +13,10 @@ cc_defaults {
+     defaults: [
+         "libcodec2-aidl-defaults",
+     ],
+-    vendor: true,
++    // onyx: on the system partition, as the platform's software codec
++    // service, because the stock Android 9 vendor has no Codec2 libraries.
++    // Its VINTF fragment is a framework one (IComponentStore/default
++    // beside the platform's software instance).
+     relative_install_path: "hw",
+ 
+     srcs: [
+@@ -30,7 +33,7 @@ cc_defaults {
+         "libutils",
+     ],
+ 
+-    required: ["android.hardware.media.c2-default-seccomp_policy"],
++    required: ["codec2.v4l2-seccomp_policy"],
+ }
+ 
+ cc_binary {
+@@ -48,6 +51,23 @@ cc_binary {
+         "-DV4L2_CODEC2_SERVICE_V4L2_STORE",
+     ],
+ 
++    compile_multilib: "first",
+     init_rc: ["android.hardware.media.c2-service-v4l2.rc"],
+-    vintf_fragments: ["android.hardware.media.c2-service-v4l2.xml"],
++    vintf_fragment_modules: ["android.hardware.media.c2-service-v4l2.xml"],
++}
++
++vintf_fragment {
++    name: "android.hardware.media.c2-service-v4l2.xml",
++    src: "android.hardware.media.c2-service-v4l2.xml",
++}
++
++prebuilt_etc {
++    name: "codec2.v4l2-seccomp_policy",
++    sub_dir: "seccomp_policy",
++    arch: {
++        arm64: {
++            src: "codec2.v4l2-arm64.policy",
++        },
++    },
++    filename: "codec2.v4l2.policy",
+ }
+diff --git a/service/android.hardware.media.c2-service-v4l2.rc b/service/android.hardware.media.c2-service-v4l2.rc
+index f42824b..014cee8 100644
+--- a/service/android.hardware.media.c2-service-v4l2.rc
++++ b/service/android.hardware.media.c2-service-v4l2.rc
+@@ -1,7 +1,8 @@
+-service android-hardware-media-c2-v4l2-hal /vendor/bin/hw/android.hardware.media.c2-service-v4l2
++service android-hardware-media-c2-v4l2-hal /system/bin/hw/android.hardware.media.c2-service-v4l2
+     class hal
+     user media
+-    group mediadrm drmrpc
++    group mediadrm drmrpc system
+     ioprio rt 4
+     task_profiles ProcessCapacityHigh
+     setenv MESA_GLSL_CACHE_DISABLE 1
++    seclabel u:r:mediaswcodec:s0
+diff --git a/service/android.hardware.media.c2-service-v4l2.xml b/service/android.hardware.media.c2-service-v4l2.xml
+index c2ee29c..6f9d9be 100644
+--- a/service/android.hardware.media.c2-service-v4l2.xml
++++ b/service/android.hardware.media.c2-service-v4l2.xml
+@@ -1,4 +1,4 @@
+-<manifest version="1.0" type="device">
++<manifest version="1.0" type="framework">
+     <hal format="aidl">
+       <name>android.hardware.media.c2</name>
+       <version>1</version>
+diff --git a/service/codec2.v4l2-arm64.policy b/service/codec2.v4l2-arm64.policy
+new file mode 100644
+index 0000000..89d9023
+--- /dev/null
++++ b/service/codec2.v4l2-arm64.policy
+@@ -0,0 +1,72 @@
++# Seccomp policy for the V4L2 Codec2 service on the system partition (onyx,
++# LineageOS 24): the platform's software codec policy
++# (frameworks/av/services/mediacodec/seccomp_policy/mediaswcodec-arm64.policy)
++# plus what the V4L2 service uses beyond it (the LineageOS 20 port,
++# tools/patches/lineage-20/v4l2_codec2-0002): V4L2Device interrupts its
++# poll() through an eventfd, libchrome's threads and logging.
++futex: 1
++ioctl: 1
++close: 1
++dup: 1
++ppoll: 1
++mprotect: arg2 in ~PROT_EXEC || arg2 in ~PROT_WRITE
++mmap: arg2 in ~PROT_EXEC || arg2 in ~PROT_WRITE
++getuid: 1
++getrlimit: 1
++fstat: 1
++newfstatat: 1
++fstatfs: 1
++memfd_create: 1
++fsetxattr: 1
++ftruncate: 1
++mremap: arg3 == 3 || arg3 == MREMAP_MAYMOVE
++munmap: 1
++prctl: 1
++writev: 1
++sigaltstack: 1
++clone: 1
++exit: 1
++lseek: 1
++rt_sigprocmask: 1
++openat: 1
++write: 1
++nanosleep: 1
++setpriority: 1
++set_tid_address: 1
++getdents64: 1
++readlinkat: 1
++read: 1
++pread64: 1
++gettimeofday: 1
++faccessat: 1
++exit_group: 1
++restart_syscall: 1
++rt_sigreturn: 1
++getrandom: 1
++madvise: 1
++getpid: 1
++gettid: 1
++sched_yield: 1
++setsockopt: 1
++sendmsg: 1
++clock_gettime: 1
++eventfd2: 1
++getegid: 1
++geteuid: 1
++getgid: 1
++getgroups: 1
++pipe2: 1
++process_vm_readv: 1
++recvmsg: 1
++rt_sigaction: 1
++rt_tgsigqueueinfo: 1
++tgkill: 1
++# What crash_dump.arm64.policy adds (debuggerd's handler). Not @included:
++# it also sets conditions on mmap and mprotect, and minijail does not compile
++# two conditional rules for one syscall ("duplicate label: '222_success'",
++# the service aborted at start in test 354). code_coverage.arm64.policy is
++# empty outside coverage builds.
++getppid: 1
++recvfrom: 1
++sysinfo: 1
++uname: 1
+diff --git a/service/service.cpp b/service/service.cpp
+index e96c8ba..479a44d 100644
+--- a/service/service.cpp
++++ b/service/service.cpp
+@@ -24,14 +24,12 @@
+ // This is the absolute on-device path of the prebuild_etc module
+ // "android.hardware.media.c2-default-seccomp_policy" in Android.bp.
+ static constexpr char kBaseSeccompPolicyPath[] =
+-        "/vendor/etc/seccomp_policy/"
+-        "android.hardware.media.c2-default-seccomp_policy";
++        "/system/etc/seccomp_policy/codec2.v4l2.policy";
+ 
+ // Additional seccomp permissions can be added in this file.
+ // This file does not exist by default.
+ static constexpr char kExtSeccompPolicyPath[] =
+-        "/vendor/etc/seccomp_policy/"
+-        "android.hardware.media.c2-extended-seccomp_policy";
++        "/system/etc/seccomp_policy/codec2.v4l2.ext.policy";
+ 
+ int main(int /* argc */, char** /* argv */) {
+     ALOGD("Service starting...");
+diff --git a/v4l2/Android.bp b/v4l2/Android.bp
+index fe8043b..fc752a1 100644
+--- a/v4l2/Android.bp
++++ b/v4l2/Android.bp
+@@ -9,7 +9,6 @@ package {
+ 
+ cc_library {
+     name: "libv4l2_codec2_v4l2",
+-    vendor: true,
+ 
+     defaults: [
+         "libcodec2-hidl-defaults",
+-- 
+2.56.1
+

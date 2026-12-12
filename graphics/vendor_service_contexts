@@ -1,0 +1,12 @@
+# The stable-C mapper (mapper.minigbm.so in com.android.hardware.graphics.allocator.onyx)
+# is declared in VINTF as <hal format="native"> mapper 5.0 instance "minigbm";
+# servicemanager checks the "{type}/{instance}" name, as on AOSP Cuttlefish
+# (device/google/cuttlefish/shared/graphics/sepolicy/service_contexts). The
+# stock Fire OS 7 vendor has no vendor_service_contexts, so the addon adds one.
+# The addon takes this file from the source tree as
+# /vendor/etc/selinux/vendor_service_contexts: a prebuilt_etc module that
+# installs it there clashes in kati with system/sepolicy's
+# vendor_service_contexts module (same install path), and this device builds
+# no vendor policy (BOARD_VENDOR_SEPOLICY_DIRS) that the AOSP module could
+# take it from.
+mapper/minigbm      u:object_r:hal_graphics_mapper_service:s0

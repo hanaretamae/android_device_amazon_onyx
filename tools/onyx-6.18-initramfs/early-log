@@ -1,0 +1,128 @@
+# Sourced by init before loading modules (ONYX_HANDOVER or ONYX_EARLY_LOG).
+# Preserve evidence even if modprobe never returns. Like handover, skip
+# writes when misc contains a bootloader command; only recovery is written.
+# MMC discovery can finish after PID 1 starts (test 76). Wait at most 10 s
+# for both partition metadata and devtmpfs nodes before deciding to skip.
+partition_wait=0
+while :; do
+	rec= recsz= misc=
+	for p in /sys/class/block/mmcblk0p*; do
+		[ -f "$p/uevent" ] || continue
+		case "$(grep PARTNAME "$p/uevent" | cut -d= -f2)" in
+		misc) misc=/dev/${p##*/} ;;
+		recovery) rec=/dev/${p##*/}; recsz=$(cat "$p/size") ;;
+		esac
+	done
+	if [ -n "$misc" ] && [ -n "$rec" ] && [ -e "$misc" ] && [ -e "$rec" ]; then
+		break
+	fi
+	[ "$partition_wait" -ge 10 ] && break
+	sleep 1
+	partition_wait=$((partition_wait + 1))
+done
+if [ -z "$misc" ]; then
+	log "early-log: no misc partition; skipping"
+	return 0
+fi
+if ! bcb=$(dd if="$misc" bs=32 count=1 2>/dev/null); then
+	log "early-log: cannot read misc; skipping"
+	return 0
+fi
+bcb=$(printf '%s' "$bcb" | tr -d '\000')
+if [ -n "$bcb" ]; then
+	log "early-log: bootloader command present; skipping"
+	return 0
+fi
+# Fallback: Android does not reset the device when it hangs, and LK on onyx
+# has no long-press reset (TOP_RST_MISC 0), so let the hardware watchdog do
+# it after 300 s of uptime. The driver's deadline (tools/patches/ack-6.18/0010) does
+# not depend on any process: tests 61, 63 and 66 stayed on although
+# wdt_fallback (tools/onyx-6.18-initramfs/wdt-fallback) held /dev/watchdog,
+# and the watchdog core feeds the watchdog itself once that process is gone.
+# /handover-seconds (ONYX_HANDOVER_SECONDS in tools/mkbootimg-onyx-6.18.sh)
+# replaces the 300 s, e.g. to collect the log of a boot that stops early.
+secs=$(cat /handover-seconds 2>/dev/null)
+: "${secs:=300}"
+echo "$secs" > /sys/module/mtk_wdt/parameters/deadline
+log "early-log: watchdog deadline at $(cat /sys/module/mtk_wdt/parameters/deadline 2>&1) s"
+if [ -f /handover ] && dmesg | grep -Fq 'diagnostic watchdog armed before device init'; then
+	log "early-log: leaving the armed watchdog available to Android watchdogd"
+else
+	wdt_fallback "$secs"
+fi
+
+# A normal boot with the overlay in its ramdisk leaves recovery available
+# for updates. The watchdog and ramoops still cover an early failure.
+if [ -f /onyx-handover-overlay.bin ]; then
+	log "early-log: using ramoops for the ramdisk overlay boot"
+	return 0
+fi
+
+# Keep the kernel log on the eMMC: tests 61 to 73 lost it, because the device
+# stayed on until the battery was empty and ramoops does not survive that.
+# The recovery partition (40 MiB) holds this image in its first 8 MiB; dd
+# copies the /dev/kmsg records, each batch padded to 4 KiB and written at
+# once (O_DIRECT), to the 32 MiB behind it (8192 batches), and starts again
+# at the beginning when that is full. A second process logs the watchdog registers (reads) and the battery
+# every 5 s for 30 minutes. Read back with:
+#   dd if=/dev/block/by-name/recovery bs=1M skip=8 | tr -d '\000'
+# When the last 8 MiB hold the files that handover lays over /vendor
+# (magic ONYXOVL1, tools/make-onyx-graphics-overlay.sh), the log keeps to
+# the 24 MiB before them (6144 batches).
+if [ -n "$rec" ] && [ "${recsz:-0}" -ge 81920 ]; then
+	log_mib=32
+	if [ "$(dd if="$rec" bs=1M skip=32 count=1 2>/dev/null | head -c 8)" = ONYXOVL1 ]; then
+		log_mib=24
+	fi
+	if ! dd if=/dev/zero of="$rec" bs=1M seek=8 count=$log_mib conv=fsync 2>/dev/null; then
+		log "early-log: cannot clear recovery log area; skipping"
+		return 0
+	fi
+	# Test 173 filled the 6144 blocks in 85 s, one record each: SELinux
+	# denials (permissive), MTEE's per-call mapping messages and handover's
+	# logcat copies. Leave out the first two, and pass the rest through a
+	# pipe, so that one block takes every record that has arrived since the
+	# last write (awk flushes each line; nothing waits for a full block).
+	# The first dd keeps reading past EPIPE when the kernel's ring overflows.
+	# Both writers keep running under Android, whose init services run at
+	# oom_score_adj -1000: at the default 0 they were the only processes lmkd
+	# could kill (test 326 lost the log and the 5 s line together at 57 s,
+	# while apexd decompressed APEXes). Opt them out of the OOM kill.
+	# Under Android 17 the Wi-Fi driver's INFO lines ("[wlan]", several a
+	# second) filled the area in 340 to 370 s, and the resets of tests 342 to
+	# 344 (480 to 620 s) left nothing. Leave them out too, and wrap around
+	# when the area is full, so that the last records before a reset stay.
+	# After a wrap, order the records by their sequence number (the second
+	# field of each /dev/kmsg record).
+	(
+		echo -1000 > /proc/self/oom_score_adj 2>/dev/null
+		dd if=/dev/kmsg bs=8192 conv=noerror 2>/dev/null |
+			awk '!/;(audit: )?type=1400 audit\(|avc: |;mtee-alias: (mapping|borrowed) /{print; fflush()}' |
+			awk '!/;\[wlan\]/{print; fflush()}' | {
+			# At most 64 passes, so that a closed pipe cannot keep it busy.
+			pass=0
+			while [ $pass -lt 64 ]; do
+				dd of="$rec" bs=4096 seek=2048 count=$((log_mib * 256)) conv=sync,noerror oflag=direct 2>/dev/null || break
+				pass=$((pass + 1))
+			done
+		}
+	) &
+	(
+		echo -1000 > /proc/self/oom_score_adj 2>/dev/null
+		n=0
+		while [ $n -lt 360 ]; do
+			b=
+			for s in /sys/class/power_supply/*; do
+				b="$b ${s##*/}=$(cat "$s/status" 2>/dev/null)/$(cat "$s/capacity" 2>/dev/null)/$(cat "$s/voltage_now" 2>/dev/null)/$(cat "$s/online" 2>/dev/null)"
+			done
+			echo "onyx-log: $n wdt mode=$(devmem 0x10007000 32 2>&1) len=$(devmem 0x10007004 32 2>&1) sta=$(devmem 0x1000700c 32 2>&1) |$b" > /dev/kmsg
+			sleep 5
+			n=$((n + 1))
+		done
+	) &
+	touch /tmp/onyx-early-log-ready
+	log "early-log: kernel log to $rec from 8 MiB ($log_mib MiB)"
+else
+	log "early-log: no kernel log on the eMMC (recovery=$rec size=${recsz:-})"
+fi
+

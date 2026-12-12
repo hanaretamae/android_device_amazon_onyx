@@ -1,0 +1,25 @@
+# fstab of the LineageOS recovery on the 6.18 kernel (the recovery partition,
+# docs/PORTING_PLAN.md, Step G3-u 0). Installed as the recovery ramdisk's
+# /system/etc/recovery.fstab (TARGET_RECOVERY_FSTAB).
+# Differences from fstab.mt8168:
+#   - Every block device by its platform path: the
+#     /dev/block/platform/bootdevice link comes from the stock vendor's
+#     init.mt8168.rc, which the recovery does not run.
+#   - system, boot and recovery: what an update writes. system is "/system",
+#     not "/": the releasetools of LineageOS 24 look up "/system" (common.py
+#     GetTypeAndDeviceExpr; LineageOS 20 mapped "/" to it), and recovery
+#     takes a "/system" entry as the system root (fs_mgr_roots.cpp
+#     GetSystemRoot) and mounts it at /mnt/system.
+#   - No first_stage_mount: first stage init mounts nothing in recovery
+#     (system/core/init/first_stage_init.cpp, "First stage mount skipped").
+#   - No nvcfg and no USB storage.
+#
+# <src>                                                <mnt_point>  <type> <mnt_flags>                                            <fs_mgr_flags>
+/dev/block/platform/soc/11230000.mmc/by-name/system    /system      ext4   ro                                                     wait
+/dev/block/platform/soc/11230000.mmc/by-name/vendor    /vendor      ext4   ro                                                     wait
+/dev/block/platform/soc/11230000.mmc/by-name/userdata  /data        ext4   noatime,nosuid,nodev,noauto_da_alloc,errors=remount-ro wait,check,formattable,quota,reservedsize=128m,fileencryption=aes-256-xts:aes-256-cts:v2
+/dev/block/platform/soc/11230000.mmc/by-name/cache     /metadata    ext4   noatime,nosuid,nodev,noauto_da_alloc,discard           wait,check,formattable
+/dev/block/platform/soc/11230000.mmc/by-name/boot      /boot        emmc   defaults                                               defaults
+/dev/block/platform/soc/11230000.mmc/by-name/recovery  /recovery    emmc   defaults                                               defaults
+/dev/block/platform/soc/11230000.mmc/by-name/misc      /misc        emmc   defaults                                               defaults
+/devices/platform/soc/11240000.mmc*                    auto         vfat   defaults                                               voldmanaged=sdcard1:auto

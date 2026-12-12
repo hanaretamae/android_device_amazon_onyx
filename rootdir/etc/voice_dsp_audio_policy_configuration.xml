@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0
+
+     Bind-mounted over the stock /vendor/etc/voice_dsp_audio_policy_configuration.xml
+     (init.onyx.rc). The stock vendor audio_policy_configuration.xml includes
+     that file inside <modules>; its voice_dsp module uses Amazon's
+     AUDIO_DEVICE_IN_VOICE_DSP device type, which Android 13's audio policy
+     serializer does not know, so it rejects the whole configuration and falls
+     back to a speaker-only default. This element is not a <module>, so the
+     serializer skips it and the rest of the stock configuration is used. -->
+<onyx_voice_dsp_disabled/>

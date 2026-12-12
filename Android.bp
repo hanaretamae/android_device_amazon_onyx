@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The stock Fire OS vendor SELinux policy declares platform version 28.0.0
+// (/vendor/etc/selinux/plat_sepolicy_vers.txt). Android 17's init compiles
+// the split policy with /system/etc/selinux/mapping/<that version>.cil
+// (system/core/init/selinux.cpp), but Android 17 only ships mappings from
+// 31.0 onward. Extend Android 17's own mapping chain (plat_31.0.cil, which
+// already covers 31.0 .. current) downward with Android 13's 30.0, 29.0 and
+// 28.0 steps, exactly as system/sepolicy/compat/Android.bp builds each
+// version.
+// The source files are listed in sepolicy/compat-android13/README.md.
+
+se_cil_compat_map {
+    name: "onyx_plat_30.0.cil",
+    stem: "onyx_30.0.cil",
+    bottom_half: ["sepolicy/compat-android13/30.0.cil"],
+    top_half: "plat_31.0.cil",
+}
+
+se_cil_compat_map {
+    name: "onyx_plat_29.0.cil",
+    stem: "onyx_29.0.cil",
+    bottom_half: ["sepolicy/compat-android13/29.0.cil"],
+    top_half: "onyx_plat_30.0.cil",
+}
+
+// The vendor's attributes carry a _28_0_0 suffix: rename Android 13's _28_0
+// before the last step. combine_maps only follows the types, so renaming
+// first gives the same result as renaming the combined map.
+genrule {
+    name: "onyx_28.0.0_bottom_half_gen",
+    srcs: ["sepolicy/compat-android13/28.0.cil"],
+    out: ["onyx_28.0.0_bottom_half.cil"],
+    cmd: "sed -e 's/_28_0\\([^_0-9]\\)/_28_0_0\\1/g' -e 's/_28_0$$/_28_0_0/' $(in) > $(out)",
+}
+
+se_cil_compat_map {
+    name: "onyx_plat_28.0.0.cil",
+    stem: "28.0.0.cil",
+    bottom_half: [":onyx_28.0.0_bottom_half_gen"],
+    top_half: "onyx_plat_29.0.cil",
+}
+
+// Android 13's compatibility rules name no versioned attributes.
+prebuilt_etc {
+    name: "onyx_plat_28.0.0.compat.cil",
+    src: "sepolicy/compat-android13/28.0.compat.cil",
+    filename: "28.0.0.compat.cil",
+    relative_install_path: "selinux/mapping",
+}
+
+// Device rules for the stock vendor policy, shared with the LineageOS 20
+// tree (device/amazon/onyx/sepolicy/vendor_28.0.0.compat.cil), and the 6.18
+// display stack rules (sepolicy/vendor_618.compat.cil).
+genrule {
+    name: "onyx_system_ext_28.0.0.compat.cil_gen",
+    srcs: [
+        "sepolicy/vendor_28.0.0.compat.cil",
+        "sepolicy/vendor_618.compat.cil",
+    ],
+    out: ["onyx_system_ext_28.0.0.compat.cil"],
+    cmd: "cat $(in) > $(out)",
+}
+
+prebuilt_etc {
+    name: "onyx_system_ext_28.0.0.compat.cil",
+    src: ":onyx_system_ext_28.0.0.compat.cil_gen",
+    filename: "28.0.0.compat.cil",
+    relative_install_path: "selinux/mapping",
+    system_ext_specific: true,
+}
+
+// The stock vendor is VNDK 28 (ro.vndk.version=28). Android 17 still builds
+// VNDK APEXes from prebuilts/vndk/vNN (packages/modules/vndk/apex), but only
+// lists v31..v34. prebuilts/vndk/v28 comes from local_manifests/onyx-g3.xml;
+// PRODUCT_EXTRA_VNDK_VERSIONS installs com.android.vndk.v28
+// (build/make/core/main.mk).
+apex_vndk {
+    name: "com.android.vndk.v28",
+    defaults: ["vndk-apex-defaults"],
+    // Same name as Android 13's apex_manifest.v28.json.
+    manifest: "vndk28/apex_manifest.json",
+    vndk_version: "28",
+    system_ext_specific: true,
+}
+
+// The vendor addon (docs/adr/0005-stock-vendor-with-addon.md): `m
+// onyx-vendor-addon` installs every file that addon/vendor-addon.txt takes
+// from $OUT/vendor, and addon/Android.mk packs them into the EROFS image for
+// the metadata partition ($OUT/onyx-vendor-addon.img). Not in
+// PRODUCT_PACKAGES: this device builds no vendor image (the stock vendor
+// stays), so the addon is the only place these files go.
+phony {
+    name: "onyx-vendor-addon",
+    required: [
+        // vendor APEXes
+        "com.android.hardware.audio.onyx",
+        "com.android.hardware.camera.provider.onyx",
+        "com.android.hardware.graphics.allocator.onyx",
+        "com.android.hardware.graphics.composer.drm_hwcomposer",
+        "com.android.hardware.light.onyx",
+        // Mesa (external/mesa, Android.mk) and its gralloc0 module
+        "gralloc.onyx618",
+        "libEGL_mesa",
+        "libGLESv1_CM_mesa",
+        "libGLESv2_mesa",
+        "libgallium_dri",
+        "libglapi",
+        "init.onyx.graphics.rc",
+        // audio
+        "audio_effects_config.xml.onyx",
+        "audio_policy_configuration.xml.onyx",
+        "audio_policy_volumes.xml.onyx",
+        "default_volume_tables.xml.onyx",
+        "android.hardware.audio.usb-onyx.xml",
+        // camera
+        "camerahalserver.rc.onyx",
+        "ueventd.rc.onyx",
+        // video
+        "libvcu_ion_shim",
+        "media_codecs_mediatek_video.xml.onyx",
+        "vpud.rc.onyx",
+        // Wi-Fi
+        "libonyx_hidl_shim",
+        // features
+        "onyx_g3_features.xml",
+    ],
+}

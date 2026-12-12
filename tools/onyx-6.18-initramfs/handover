@@ -1,0 +1,279 @@
+# Sourced by init (PID 1) when the image carries it (ONYX_HANDOVER in
+# tools/mkbootimg-onyx-6.18.sh): hands the boot over to Android's init on the
+# system partition, as LK's normal boot does (skip_initramfs, system as root),
+# for Step G1-c 4 (docs/PORTING_PLAN.md). Returns to init (busybox, ACM shell)
+# instead when misc holds a bootloader message, so that a reboot to recovery
+# requested by Android cannot loop through this image.
+log "handover: start"
+misc= sys= rec= addon=
+for p in /sys/class/block/mmcblk0p*; do
+	case "$(grep PARTNAME "$p/uevent" | cut -d= -f2)" in
+	misc) misc=/dev/${p##*/} ;;
+	system) sys=/dev/${p##*/} ;;
+	recovery) rec=/dev/${p##*/}; recsz=$(cat "$p/size") ;;
+	metadata) addon=/dev/${p##*/} ;;
+	esac
+done
+bcb=$(dd if="$misc" bs=32 count=1 2>/dev/null | tr -d '\000')
+if [ -z "$misc" ] || [ -z "$sys" ] || [ -n "$bcb" ]; then
+	log "handover: not handing over (misc=$misc system=$sys command='$bcb')"
+	return 0
+fi
+
+# Files to lay over /vendor/lib while Android runs (Step G1-c 5: the display
+# stack built from source; tools/make-onyx-graphics-overlay.sh). A normal
+# boot carries the blob in its ramdisk. Recovery-based tests carry it at
+# 32 MiB on the recovery partition, after early-log's area. Both use a
+# 512-byte ONYXOVL1 header and a gzip'd cpio.
+ovl_source=$rec
+ovl_sector=65536
+if [ -f /onyx-handover-overlay.bin ]; then
+	ovl_source=/onyx-handover-overlay.bin
+	ovl_sector=0
+fi
+ovl=
+if [ -n "$ovl_source" ]; then
+	hdr=$(dd if="$ovl_source" bs=512 skip="$ovl_sector" count=1 2>/dev/null | head -n 1 | tr -d '\000')
+	read -r ovl_magic ovl_bytes ovl_sum <<EOF
+$hdr
+EOF
+	if [ "$ovl_magic" = ONYXOVL1 ] && [ "${ovl_bytes:-0}" -gt 0 ] 2>/dev/null &&
+		[ "$ovl_bytes" -le 8388096 ]; then
+		dd if="$ovl_source" bs=512 skip=$((ovl_sector + 1)) count=$(((ovl_bytes + 511) / 512)) 2>/dev/null |
+			head -c "$ovl_bytes" > /tmp/ovl.cpio.gz
+		if [ "$(sha256sum < /tmp/ovl.cpio.gz | cut -d' ' -f1)" = "$ovl_sum" ] &&
+		    mkdir -p /ovl && (cd /ovl && gunzip < /tmp/ovl.cpio.gz | cpio -id 2>/dev/null) &&
+		    { [ -d /ovl/vendor/lib ] || [ -f /ovl/lib/modules/modules.load ]; }; then
+			ovl=/ovl
+			log "handover: overlay files from $ovl_source ($ovl_bytes bytes): $(cd /ovl && find vendor system -type f -o -type c 2>/dev/null | tr '\n' ' ')"
+			# Kernel modules the overlaid vendor files need, in order
+			# (tools/make-onyx-conn-overlay.py: Wi-Fi and Bluetooth).
+			if [ -f /ovl/lib/modules/modules.load ]; then
+				while read -r m; do
+					if insmod "/ovl/lib/modules/$m"; then
+						log "handover: loaded $m"
+					else
+						log "handover: cannot load $m"
+					fi
+				done < /ovl/lib/modules/modules.load
+			fi
+		else
+			log "handover: overlay files rejected (checksum or cpio)"
+		fi
+		rm -f /tmp/ovl.cpio.gz
+	fi
+fi
+
+# Trials that must not boot 4.14 after this run carry onyx/fastboot-on-reset
+# among the overlay files. Set the bit that 0084 sets for "reboot bootloader"
+# (WDT_NONRST_REG2 bit 2, kept over any watchdog reset) now, so that LK
+# stops in fastboot after whatever ends the run: a reboot, the deadline or the
+# hardware watchdog after a hang. A 4.14 boot in between would overwrite the
+# 6.18 console in ramoops (test 327 and 328). LK clears the bit when it acts
+# on it (tests 323 to 328).
+fastboot_on_reset() { # <overlay dir or empty>
+	[ -n "$1" ] && [ -f "$1/onyx/fastboot-on-reset" ] || return 0
+	r=$(devmem 0x10007024 32) || return 0
+	devmem 0x10007024 32 $((r | 4))
+	log "handover: fastboot after the next reset (WDT_NONRST_REG2 $r -> $(devmem 0x10007024 32))"
+}
+fastboot_on_reset "$ovl"
+
+# The TEE generates keys with the TRNG that the kernel's mtk-rng also drives.
+# 4.14's mtk-rng has no runtime PM and keeps ifr_trng on; 6.18's gates the
+# clock 100 ms after each read. Keymaster's GenerateKey then stayed in the
+# TEE (with interrupts masked on that CPU) for 7.4 s in test 329, and most
+# likely for good in tests 326 to 328. Keep the device active, as on 4.14.
+keep_trng_on() { # <sysfs bus devices dir>
+	for d in "$1"/*.rng; do
+		[ -f "$d/power/control" ] || continue
+		echo on > "$d/power/control" &&
+			log "handover: ${d##*/} runtime PM $(cat "$d/power/control"), $(cat "$d/power/runtime_status")"
+	done
+}
+keep_trng_on /sys/bus/platform/devices
+
+# The files G3 adds to the stock vendor (G3-u Step 0b), an EROFS image
+# on the otherwise unused metadata partition (tools/make-onyx-vendor-addon.py;
+# erofs.ko from ONYX_MODULES). Mounted here, outside Android's root, and laid
+# over /vendor below, as AOSP's fs_mgr_vendor_overlay lays
+# /system/vendor_overlay/<version>/<dir> over /vendor/<dir>, but on /vendor
+# itself: the stock vendor has no lib64 or apex directory. Sets $vendor_addon.
+# A partition without EROFS (zeros on LineageOS 20 and stock) is left alone.
+mount_vendor_addon() { # <block device or empty> <mount point>
+	vendor_addon=
+	[ -n "$1" ] || return 0
+	mkdir -p "$2"
+	if mount -t erofs -o ro "$1" "$2" 2>/dev/null; then
+		vendor_addon=$2
+		log "handover: vendor addon from $1: $(cd "$2" && find . -type f | wc -l) files"
+	else
+		rmdir "$2" 2>/dev/null
+		log "handover: no vendor addon on $1"
+	fi
+}
+mount_vendor_addon "$addon" /onyx-vendor-addon
+
+mkdir -p /newroot
+if ! mount -t ext4 -o ro "$sys" /newroot; then
+	log "handover: cannot mount $sys"
+	return 0
+fi
+
+# The init to start in the system partition, set in $android_init. Android
+# 14 and later build /system/bin/init without the first stage (system/core/
+# init/main.cpp: "Second-stage init requires an argument to main()"); it
+# lives only in the boot ramdisk (init_first_stage). For such a system, start the
+# copy among the overlay files (first_stage/init) from a tmpfs on
+# /debug_ramdisk: first stage init mounts its own tmpfs there later. With no
+# /system entry in its fstab it stays in the system partition and goes on to
+# /system/bin/init selinux_setup. Fails (returns 1) when the system needs a
+# first stage init and the overlay files have none.
+pick_init() { # <new root> <overlay dir or empty>
+	android_init=/init
+	grep -q "Second-stage init requires an argument" "$1/system/bin/init" || return 0
+	if [ -n "$2" ] && [ -f "$2/first_stage/init" ] &&
+	    mount -t tmpfs -o mode=0755 onyx-first-stage "$1/debug_ramdisk" &&
+	    cp "$2/first_stage/init" "$1/debug_ramdisk/init" &&
+	    chmod 750 "$1/debug_ramdisk/init"; then
+		android_init=/debug_ramdisk/init
+		return 0
+	fi
+	return 1
+}
+if ! pick_init /newroot "$ovl"; then
+	log "handover: $sys needs a first stage init, none among the overlay files"
+	umount /newroot/debug_ramdisk 2>/dev/null; umount /newroot
+	return 0
+fi
+
+# Like switch_root, but without deleting the ramdisk: the processes started
+# above keep the ramdisk as their root (and its /proc, /sys and /dev), so
+# they can go on running busybox while Android runs on the system partition.
+# SELinux is permissive here (androidboot.selinux=permissive) but enforcing
+# on 4.14, where vendor_init may not create /data/@btmtk and /data/nfc_socket
+# (init.mt8168.rc, post-fs-data). Created here, they made 4.14's init fail
+# to verify their encryption policy and reboot to recovery for a wipe
+# (test 165, set_policy_failed). Remove them while Android runs: this
+# process keeps the ramdisk as root and sees Android's /data through
+# /proc/1/root once init has moved to the system partition.
+(
+	logcat_at="30 45 60 75 90 105 120 135" logcat_last=
+	# Keep Android's writes to /dev/kmsg (bpfloader, the logcat copies
+	# below) from being rate-limited away.
+	echo on > /proc/sys/kernel/printk_devkmsg
+	while :; do
+		for d in /proc/1/root/data/@btmtk /proc/1/root/data/nfc_socket; do
+			if [ -d "$d" ] && rm -rf "$d"; then
+				log "handover: removed ${d#/proc/1/root} (4.14 cannot verify it)"
+			fi
+		done
+		# Android's first stage mounts vendor about 2 s after the chroot,
+		# and its second stage gives init its own mount namespace about 7 s
+		# later (test 165); mount the overlay in between, while init still
+		# shares this namespace, so that the new one starts with it.
+		# The vendor addon first, so that the overlays below go on top.
+		if [ -n "$vendor_addon" ] && [ -d /proc/1/root/vendor/lib/hw ]; then
+			if mount -t overlay onyx-vendor-addon -o "lowerdir=$vendor_addon:/proc/1/root/vendor" /proc/1/root/vendor; then
+				log "handover: vendor addon on /vendor: $(ls /proc/1/root/vendor/apex 2>/dev/null | tr '\n' ' ')"
+			else
+				log "handover: cannot lay the vendor addon over /vendor"
+			fi
+			vendor_addon=
+		fi
+		if [ -n "$ovl" ] && [ -d /proc/1/root/vendor/lib/hw ]; then
+			v=/proc/1/root/vendor/lib
+			if [ -d "$ovl/vendor/lib" ]; then
+				if mount -t overlay onyx-ovl -o "lowerdir=$ovl/vendor/lib:$v" "$v"; then
+					log "handover: overlay on /vendor/lib: $(ls "$v/hw" | grep -E 'hwcomposer|gralloc|audio.primary' | tr '\n' ' ')$(ls "$v/egl" | tr '\n' ' ')"
+				else
+					log "handover: cannot mount the overlay on /vendor/lib"
+				fi
+			fi
+			# Files laid over the system partition's directories
+			# (tools/make-onyx-conn-overlay.py, SYSTEM_DIRS: the V4L2
+			# Codec2 HAL), before the binds below, which may fall in
+			# them, and before init's second stage reads its scripts.
+			for d in system/lib system/bin/hw system/etc; do
+				[ -d "$ovl/$d" ] || continue
+				if mount -t overlay onyx-ovl -o "lowerdir=$ovl/$d:/proc/1/root/$d" "/proc/1/root/$d"; then
+					log "handover: overlay on /$d: $(cd "$ovl/$d" && find . -type f | tr '\n' ' ')"
+				else
+					log "handover: cannot mount the overlay on /$d"
+				fi
+			done
+			# Our LineageOS 20 binds its 4.14 connectivity modules over
+			# the vendor ones on init (init.onyx-conn.rc); bind the 6.18
+			# builds over its sources, in the same window.
+			c=/proc/1/root/system/etc/onyx/conn-modules
+			conn="$ovl/vendor/lib/modules" config="$ovl/vendor/etc"
+			if [ ! -d "$ovl/vendor/lib" ]; then
+				# The modules-only blob uses the labelled vendor files
+				# installed under their own names; no OverlayFS on /vendor/lib.
+				conn="$v/modules/onyx-6.18"
+				config=/proc/1/root/vendor/etc/onyx-6.18
+			fi
+			for m in "$conn"/*.ko; do
+				[ -f "$m" ] && [ -f "$c/${m##*/}" ] || continue
+				if mount -o bind "$m" "$c/${m##*/}"; then
+					log "handover: bound ${m##*/} over ${c#/proc/1/root}"
+				else
+					log "handover: cannot bind ${m##*/} over ${c#/proc/1/root}"
+				fi
+			done
+			# vold that mounts the adopted microSD without casefold
+			# (tools/patches/lineage-20/vold-0001; 6.18 has no
+			# sdcardfs), labelled as the one it replaces.
+			if [ -f "$ovl/system/bin/vold" ]; then
+				if mount -o bind "$ovl/system/bin/vold" /proc/1/root/system/bin/vold; then
+					chroot /proc/1/root /system/bin/toybox chcon u:object_r:vold_exec:s0 /system/bin/vold 2>/dev/null
+					log "handover: bound vold over /system/bin/vold ($(ls -Z /proc/1/root/system/bin/vold 2>&1 | cut -d' ' -f1))"
+				else
+					log "handover: cannot bind vold over /system/bin/vold"
+				fi
+			fi
+			# Files that replace stock vendor ones on 6.18, before init's
+			# second stage and the media services read them
+			# (tools/make-onyx-conn-overlay.py, VENDOR_ETC: no vpud, no
+			# MediaTek video codecs; 6.18 has neither VPU nor ION).
+			for r in $(cd "$config" 2>/dev/null && find . -type f); do
+				t=/proc/1/root/vendor/etc/${r#./}
+				[ -f "$t" ] || continue
+				if mount -o bind "$config/$r" "$t"; then
+					log "handover: bound $r over ${t#/proc/1/root}"
+				else
+					log "handover: cannot bind $r over ${t#/proc/1/root}"
+				fi
+			done
+			ovl=
+		fi
+		# Copy Android's log to the kernel log (and so to
+		# early-log's area) at fixed uptimes: logd keeps it only in memory.
+		# Each copy starts at the last line of the previous one, without
+		# SELinux denials (permissive) and known crash loops of the stock
+		# vendor. logcat runs from Android's root.
+		up=$(cut -d. -f1 /proc/uptime)
+		for t in $logcat_at; do
+			[ "$up" -ge "$t" ] || continue
+			logcat_at=$(echo "$logcat_at" | sed "s/\b$t\b//")
+			chroot /proc/1/root /system/bin/logcat -d -v threadtime \
+				${logcat_last:+-T "$logcat_last"} -b crash,main,system 2>&1 |
+				grep -v -E 'avc: |failed to prepare a new message queue|vpud|audio|F DEBUG   :  +(#|r[0-9]|ip|sp)|wmt_loader|wmt_launcher|charge_logger|MTK_FG|NativeTombstoneManager|crash_dump32|tombstoned' |
+				tail -n 1500 > /tmp/logcat.txt
+			while IFS= read -r line; do
+				echo "onyx-logcat@$t: $line" > /dev/kmsg
+			done < /tmp/logcat.txt
+			last=$(grep -E '^[0-9]{2}-[0-9]{2} ' /tmp/logcat.txt | tail -n 1 | cut -c1-18)
+			[ -z "$last" ] || logcat_last=$last
+		done
+		sleep 1 || break
+	done
+) &
+log "handover: chroot to $sys $android_init"
+cd /newroot
+if ! mount --move . /; then
+	log "handover: cannot move $sys to /"
+	cd /
+	return 0
+fi
+exec chroot . "$android_init"

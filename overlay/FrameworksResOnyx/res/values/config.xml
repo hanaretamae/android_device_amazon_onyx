@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- onyx has no hardware navigation keys (only power and volume). Without
+         this, WindowManager reports no navigation bar and Settings hides
+         System navigation (SystemNavigationPreferenceController). -->
+    <bool name="config_showNavigationBar">true</bool>
+
+    <!-- The headphone jack is reported only as SW_HEADPHONE_INSERT and
+         SW_MICROPHONE_INSERT on the ACCDET input device (no h2w switch in
+         sysfs). Stock Fire OS 7 sets this to true as well. -->
+    <bool name="config_useDevInputEventForAudioJack">true</bool>
+
+    <!-- Automatic brightness, from the stock Fire OS 7.3.3.1 framework-res
+         (the light sensor is the vendor's MTK LIGHT sensor, ltr559). Without
+         config_screenBrightnessNits, Android 13 maps these with the legacy
+         lux-to-backlight strategy. -->
+    <bool name="config_automatic_brightness_available">true</bool>
+    <bool name="config_autoBrightnessResetAmbientLuxAfterWarmUp">true</bool>
+    <integer-array name="config_autoBrightnessLevels">
+        <item>10</item>
+        <item>50</item>
+        <item>100</item>
+        <item>170</item>
+        <item>240</item>
+        <item>304</item>
+        <item>403</item>
+        <item>502</item>
+        <item>650</item>
+    </integer-array>
+    <integer-array name="config_autoBrightnessLcdBacklightValues">
+        <item>10</item>
+        <item>38</item>
+        <item>58</item>
+        <item>87</item>
+        <item>114</item>
+        <item>139</item>
+        <item>179</item>
+        <item>210</item>
+        <item>255</item>
+        <item>255</item>
+    </integer-array>
+</resources>

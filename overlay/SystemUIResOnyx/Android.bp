@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SystemUI values for onyx: the power button is on the top edge, towards
+// the left, in portrait (the natural orientation). Needs
+// tools/patches/lineage-24/frameworks-base-systemui-power-button-on-the-top-edge.patch.
+
+runtime_resource_overlay {
+    name: "SystemUIResOnyx",
+    product_specific: true,
+}

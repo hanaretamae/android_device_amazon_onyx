@@ -1,0 +1,77 @@
+From 6734cebabbc1f62374d4f0df4ce7ccdf8bc57345 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 23:39:23 +0900
+Subject: [PATCH] VideoFramePool: Accept blocks from the basic graphic pool
+
+Android 17's Codec2 client gives the AIDL HAL the basic graphic pool
+(C2BlockPool::BASIC_GRAPHIC) for ByteBuffer output. Its allocator is
+GRALLOC, but its blocks carry no buffer pool data, and
+getBufferIdFromGraphicBlock() dereferenced the missing data: the HAL
+crashed at the first output block of every ByteBuffer decode (onyx,
+test 361). Identify such blocks by their dma-buf instead, and since the
+pool allocates a new buffer for every block, neither drop blocks above
+the buffer count nor remember their ids.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ components/VideoFramePool.cpp | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/components/VideoFramePool.cpp b/components/VideoFramePool.cpp
+index ae5cd34..1389791 100644
+--- a/components/VideoFramePool.cpp
++++ b/components/VideoFramePool.cpp
+@@ -70,11 +70,23 @@ std::optional<uint32_t> VideoFramePool::getBufferIdFromGraphicBlock(C2BlockPool&
+         }
+     }
+     case C2PlatformAllocatorStore::GRALLOC:
++        // The basic graphic pool (C2BlockPool::BASIC_GRAPHIC) allocates from
++        // gralloc too, but its blocks have no pool data: Android 17's Codec2
++        // client hands it to the AIDL HAL for ByteBuffer output (onyx, G3
++        // test 361, which crashed here). Its buffers are not recycled, so
++        // identify them by their dma-buf.
++        if (blockPool.getLocalId() == C2BlockPool::BASIC_GRAPHIC) {
++            auto dmabufId = android::getDmabufId(block.handle()->data[0]);
++            if (!dmabufId) {
++                return std::nullopt;
++            }
++            return dmabufId.value();
++        }
+         FALLTHROUGH;
+     case V4L2AllocatorId::SECURE_LINEAR: {
+         std::shared_ptr<_C2BlockPoolData> blockPoolData =
+                 _C2BlockFactory::GetGraphicBlockPoolData(block);
+-        if (blockPoolData->getType() != _C2BlockPoolData::TYPE_BUFFERPOOL) {
++        if (!blockPoolData || blockPoolData->getType() != _C2BlockPoolData::TYPE_BUFFERPOOL) {
+             ALOGE("Obtained C2GraphicBlock is not bufferpool-backed.");
+             return std::nullopt;
+         }
+@@ -164,6 +176,12 @@ void VideoFramePool::destroyTask() {
+ }
+ 
+ bool VideoFramePool::shouldDropBuffer(uint32_t bufferId) {
++    // The basic graphic pool allocates a new buffer for every block and frees
++    // it when the block goes: there is no set of buffers to keep to, and
++    // dropping would refuse every block once mMaxBufferCount were seen.
++    if (mBlockPool->getLocalId() == C2BlockPool::BASIC_GRAPHIC) {
++        return false;
++    }
+     if (mBuffers.size() < mMaxBufferCount) {
+         return false;
+     }
+@@ -290,7 +308,11 @@ void VideoFramePool::getVideoFrameTask() {
+         // Only pass the frame + id pair if both have successfully been obtained.
+         // Otherwise exit the loop so a nullopt is passed to the client.
+         frameWithBlockId = std::make_pair(std::move(frame), *bufferId);
+-        mBuffers.insert(*bufferId);
++        // Not for the basic graphic pool: its ids are never seen again
++        // (shouldDropBuffer()), and the set would grow with every frame.
++        if (mBlockPool->getLocalId() != C2BlockPool::BASIC_GRAPHIC) {
++            mBuffers.insert(*bufferId);
++        }
+     } else {
+         ALOGE("%s(): Failed to generate VideoFrame or get the buffer id.", __func__);
+     }
+-- 
+2.56.1
+

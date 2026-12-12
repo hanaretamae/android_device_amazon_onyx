@@ -1,0 +1,10 @@
+# Imported by the LineageOS recovery's init.rc (/init.recovery.${ro.hardware}.rc)
+# on the 6.18 kernel (docs/PORTING_PLAN.md, Step G3-u 0). The USB device
+# controller is the MTU3 (mtu3.ko, loaded by first stage init from
+# /lib/modules/<release>/modules.load.recovery); the recovery's init.rc sets
+# up the configfs gadget (adb, sideload, fastbootd) when sys.usb.configfs is 1.
+# The same values as in Android 17 on 6.18 (test 386: sys.usb.controller
+# 11201000.usb, sys.usb.configfs 1).
+on early-init
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller 11201000.usb

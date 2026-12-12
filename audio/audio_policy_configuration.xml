@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+
+     onyx (LineageOS 24): audio policy for the AOSP AIDL audio HAL
+     (com.android.hardware.audio, android.hardware.audio.service-aidl.example),
+     which replaces the stock HIDL 4.0 HAL that Android 17's libaudiohal no
+     longer loads (docs/PORTING_PLAN.md tests 331 and 337). The HAL reads this
+     file (format 7.0) and creates one module per <module>; audioserver takes
+     the policy from the HAL.
+
+     primary: ALSA card 0 (mt8365-mt6357), PCM 0 for playback (DL1, as the
+     G2 HAL device/amazon/onyx/audio-618/audio_hw.c) and PCM 3 for capture
+     (VUL); the AIDL primary module opens card/device from the device address
+     "CARD_<c>_DEV_<d>" and uses 0,0 without one.
+
+     Wired headphones and headsets are external devices: AudioService
+     connects them with an empty address, which a port with a fixed address
+     does not match (APM "Error -22 while setting connected state",
+     test 344), so they have none and use 0,0 (DL1). No headset mic: it
+     would also open 0,0, and capture is PCM 3. The speaker or headphone
+     amplifier is chosen by onyx-audio-jack (rootdir).
+
+     usb: AOSP's usb_audio_policy_configuration.xml without the accessory
+     output; the AIDL HAL's USB module opens the USB card that connects.
+     Volume curves: AOSP's audio_policy_volumes.xml and
+     default_volume_tables.xml (without them the first volume was too loud,
+     test 344).
+-->
+<audioPolicyConfiguration version="7.0" xmlns:xi="http://www.w3.org/2001/XInclude">
+    <globalConfiguration speaker_drc_enabled="false"/>
+
+    <modules>
+        <module name="primary" halVersion="3.0">
+            <attachedDevices>
+                <item>Speaker</item>
+                <item>Built-In Mic</item>
+            </attachedDevices>
+            <defaultOutputDevice>Speaker</defaultOutputDevice>
+            <mixPorts>
+                <mixPort name="primary output" role="source" flags="AUDIO_OUTPUT_FLAG_PRIMARY">
+                    <profile format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+                </mixPort>
+                <mixPort name="primary input" role="sink">
+                    <profile format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000" channelMasks="AUDIO_CHANNEL_IN_STEREO"/>
+                </mixPort>
+            </mixPorts>
+            <devicePorts>
+                <devicePort tagName="Speaker" type="AUDIO_DEVICE_OUT_SPEAKER" role="sink"
+                            address="CARD_0_DEV_0">
+                </devicePort>
+                <devicePort tagName="Wired Headphones" type="AUDIO_DEVICE_OUT_WIRED_HEADPHONE"
+                            role="sink">
+                </devicePort>
+                <devicePort tagName="Wired Headset" type="AUDIO_DEVICE_OUT_WIRED_HEADSET"
+                            role="sink">
+                </devicePort>
+                <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC" role="source"
+                            address="CARD_0_DEV_3">
+                </devicePort>
+            </devicePorts>
+            <routes>
+                <route type="mix" sink="Speaker" sources="primary output"/>
+                <route type="mix" sink="Wired Headphones" sources="primary output"/>
+                <route type="mix" sink="Wired Headset" sources="primary output"/>
+                <route type="mix" sink="primary input" sources="Built-In Mic"/>
+            </routes>
+        </module>
+
+        <module name="usb" halVersion="2.0">
+            <mixPorts>
+                <mixPort name="usb_device output" role="source"/>
+                <mixPort name="usb_device input" role="sink"/>
+            </mixPorts>
+            <devicePorts>
+                <devicePort tagName="USB Device Out" type="AUDIO_DEVICE_OUT_USB_DEVICE" role="sink"/>
+                <devicePort tagName="USB Headset Out" type="AUDIO_DEVICE_OUT_USB_HEADSET" role="sink"/>
+                <devicePort tagName="USB Device In" type="AUDIO_DEVICE_IN_USB_DEVICE" role="source"/>
+                <devicePort tagName="USB Headset In" type="AUDIO_DEVICE_IN_USB_HEADSET" role="source"/>
+            </devicePorts>
+            <routes>
+                <route type="mix" sink="USB Device Out" sources="usb_device output"/>
+                <route type="mix" sink="USB Headset Out" sources="usb_device output"/>
+                <route type="mix" sink="usb_device input" sources="USB Device In,USB Headset In"/>
+            </routes>
+        </module>
+
+        <module name="r_submix" halVersion="2.0">
+            <attachedDevices>
+                <item>Remote Submix In</item>
+            </attachedDevices>
+            <mixPorts>
+                <mixPort name="r_submix output" role="source">
+                    <profile format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+                </mixPort>
+                <mixPort name="r_submix input" role="sink">
+                    <profile format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000" channelMasks="AUDIO_CHANNEL_IN_STEREO"/>
+                </mixPort>
+            </mixPorts>
+            <devicePorts>
+                <devicePort tagName="Remote Submix Out" type="AUDIO_DEVICE_OUT_REMOTE_SUBMIX"
+                            role="sink" address="0">
+                    <profile format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+                </devicePort>
+                <devicePort tagName="Remote Submix In" type="AUDIO_DEVICE_IN_REMOTE_SUBMIX"
+                            role="source" address="0">
+                    <profile format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000" channelMasks="AUDIO_CHANNEL_IN_STEREO"/>
+                </devicePort>
+            </devicePorts>
+            <routes>
+                <route type="mix" sink="Remote Submix Out" sources="r_submix output"/>
+                <route type="mix" sink="r_submix input" sources="Remote Submix In"/>
+            </routes>
+        </module>
+    </modules>
+    <!-- AOSP's tables, installed next to this file in /vendor/etc. -->
+    <xi:include href="audio_policy_volumes.xml"/>
+    <xi:include href="default_volume_tables.xml"/>
+</audioPolicyConfiguration>

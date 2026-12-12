@@ -1,0 +1,3 @@
+{
+    "permittedPaths": ["/apex/com.android.hardware.camera.provider.onyx/etc/libcamera/ipa-modules"]
+}

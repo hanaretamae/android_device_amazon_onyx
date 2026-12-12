@@ -1,0 +1,142 @@
+From 4b39b7d1c6a92354d185b57b5a788abdbf306d40 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 21:03:25 +0900
+Subject: [PATCH] libcamera: Ask for cached buffers that the software ISP reads
+
+The software ISP computes its statistics with the CPU from the capture
+buffers, which V4L2 MMAP gives as uncached (coherent) memory: on onyx's
+Cortex-A53 that took 70 ms for a 1600x1200 frame. Let allocateBuffers()
+ask for non-coherent memory (V4L2_MEMORY_FLAG_NON_COHERENT), which a
+device that supports cache hints maps cached and invalidates at dequeue,
+and use it for the simple pipeline's buffers that the software ISP reads.
+---
+ include/libcamera/internal/v4l2_videodevice.h |  9 ++++---
+ src/libcamera/pipeline/simple/simple.cpp      |  4 ++-
+ src/libcamera/v4l2_videodevice.cpp            | 25 +++++++++++++++----
+ 3 files changed, 29 insertions(+), 9 deletions(-)
+
+diff --git a/include/libcamera/internal/v4l2_videodevice.h b/include/libcamera/internal/v4l2_videodevice.h
+index 10367e4..8ec4272 100644
+--- a/include/libcamera/internal/v4l2_videodevice.h
++++ b/include/libcamera/internal/v4l2_videodevice.h
+@@ -212,7 +212,8 @@ public:
+ 	int setSelection(unsigned int target, Rectangle *rect);
+ 
+ 	int allocateBuffers(unsigned int count,
+-			    std::vector<std::unique_ptr<FrameBuffer>> *buffers);
++			    std::vector<std::unique_ptr<FrameBuffer>> *buffers,
++			    bool cpuRead = false);
+ 	int exportBuffers(unsigned int count,
+ 			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
+ 	int importBuffers(unsigned int count);
+@@ -258,9 +259,11 @@ private:
+ 	std::vector<V4L2PixelFormat> enumPixelformats(uint32_t code);
+ 	std::vector<SizeRange> enumSizes(V4L2PixelFormat pixelFormat);
+ 
+-	int requestBuffers(unsigned int count, enum v4l2_memory memoryType);
++	int requestBuffers(unsigned int count, enum v4l2_memory memoryType,
++			   bool nonCoherent = false);
+ 	int createBuffers(unsigned int count,
+-			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
++			  std::vector<std::unique_ptr<FrameBuffer>> *buffers,
++			  bool nonCoherent = false);
+ 	std::unique_ptr<FrameBuffer> createBuffer(unsigned int index);
+ 	UniqueFD exportDmabufFd(unsigned int index, unsigned int plane);
+ 
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index e26f438..a1c4d78 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1647,8 +1647,10 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		 * When using the converter allocate a fixed number of internal
+ 		 * buffers.
+ 		 */
++		/* The software ISP reads the buffers with the CPU (statistics). */
+ 		ret = video->allocateBuffers(kNumInternalBuffers,
+-					     &data->conversionBuffers_);
++					     &data->conversionBuffers_,
++					     data->swIsp_ != nullptr);
+ 	} else {
+ 		/*
+ 		 * Otherwise, prepare for using buffers from either the raw stream, if
+diff --git a/src/libcamera/v4l2_videodevice.cpp b/src/libcamera/v4l2_videodevice.cpp
+index ca87598..a0586c2 100644
+--- a/src/libcamera/v4l2_videodevice.cpp
++++ b/src/libcamera/v4l2_videodevice.cpp
+@@ -1308,7 +1308,8 @@ int V4L2VideoDevice::setSelection(unsigned int target, Rectangle *rect)
+ }
+ 
+ int V4L2VideoDevice::requestBuffers(unsigned int count,
+-				    enum v4l2_memory memoryType)
++				    enum v4l2_memory memoryType,
++				    bool nonCoherent)
+ {
+ 	struct v4l2_requestbuffers rb = {};
+ 	int ret;
+@@ -1316,6 +1317,8 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
+ 	rb.count = count;
+ 	rb.type = bufferType_;
+ 	rb.memory = memoryType;
++	if (nonCoherent)
++		rb.flags = V4L2_MEMORY_FLAG_NON_COHERENT;
+ 
+ 	ret = ioctl(VIDIOC_REQBUFS, &rb);
+ 	if (ret < 0) {
+@@ -1334,6 +1337,10 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
+ 	}
+ 
+ 	LOG(V4L2, Debug) << rb.count << " buffers requested.";
++	if (nonCoherent && count)
++		LOG(V4L2, Debug)
++			<< "Cached (non-coherent) buffers "
++			<< (rb.flags & V4L2_MEMORY_FLAG_NON_COHERENT ? "granted" : "not supported");
+ 
+ 	return 0;
+ }
+@@ -1342,6 +1349,8 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
+  * \brief Allocate and export buffers from the video device
+  * \param[in] count Number of buffers to allocate
+  * \param[out] buffers Vector to store allocated buffers
++ * \param[in] cpuRead The CPU reads the buffers' contents: ask for cached
++ * (non-coherent) memory if the device supports cache hints
+  *
+  * This function wraps buffer allocation with the V4L2 MMAP memory type. It
+  * requests \a count buffers from the driver, allocating the corresponding
+@@ -1367,9 +1376,14 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
+  * \retval -EBUSY buffers have already been allocated or imported
+  */
+ int V4L2VideoDevice::allocateBuffers(unsigned int count,
+-				     std::vector<std::unique_ptr<FrameBuffer>> *buffers)
++				     std::vector<std::unique_ptr<FrameBuffer>> *buffers,
++				     bool cpuRead)
+ {
+-	int ret = createBuffers(count, buffers);
++	/*
++	 * Buffers that the CPU reads are faster cached. The device, if it
++	 * supports cache hints, then invalidates the CPU caches at dequeue.
++	 */
++	int ret = createBuffers(count, buffers, cpuRead);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -1428,14 +1442,15 @@ int V4L2VideoDevice::exportBuffers(unsigned int count,
+ }
+ 
+ int V4L2VideoDevice::createBuffers(unsigned int count,
+-				   std::vector<std::unique_ptr<FrameBuffer>> *buffers)
++				   std::vector<std::unique_ptr<FrameBuffer>> *buffers,
++				   bool nonCoherent)
+ {
+ 	if (cache_) {
+ 		LOG(V4L2, Error) << "Buffers already allocated";
+ 		return -EINVAL;
+ 	}
+ 
+-	int ret = requestBuffers(count, V4L2_MEMORY_MMAP);
++	int ret = requestBuffers(count, V4L2_MEMORY_MMAP, nonCoherent);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-- 
+2.56.0
+

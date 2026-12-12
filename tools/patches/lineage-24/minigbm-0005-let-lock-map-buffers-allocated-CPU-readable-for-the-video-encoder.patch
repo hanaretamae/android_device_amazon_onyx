@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 21:14:28 +0900
+Subject: [PATCH 5/5] minigbm: let lock() map buffers allocated CPU-readable for
+ the video encoder
+
+HW_VIDEO_ENCODER buffers are allocated with BO_USE_SW_READ_OFTEN
+(b/30054495), but lock() looked only at the Android usage and refused
+them. v4l2_codec2 reads its RGB input (screenrecord) with the CPU, and it
+cannot ask for a CPU usage: cameraserver then hands the camera HAL a public
+format (RGBA_8888) instead of IMPLEMENTATION_DEFINED for a video stream,
+which libcamera cannot produce (test 404). Look at the buffer's use flags as
+well.
+
+Change-Id: I6e4d23e92f8de7c7c161348d1d8d69bd826e75d0
+---
+ cros_gralloc/cros_gralloc_driver.cc | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index 0834b0d..9fa10bb 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -501,8 +501,17 @@ int32_t cros_gralloc_driver::lock(buffer_handle_t handle, int32_t acquire_fence,
+ 	}
+ 
+ 	if (!is_running_with_software_rendering_) {
++		/*
++		 * Also accept buffers that were allocated CPU-mappable without a CPU usage:
++		 * cros_gralloc_convert_usage() gives HW_VIDEO_ENCODER buffers
++		 * BO_USE_SW_READ_OFTEN (b/30054495), and the encoder reads them. The
++		 * encoder cannot ask for a CPU usage itself: cameraserver then keeps a
++		 * public format for the stream instead of IMPLEMENTATION_DEFINED.
++		 */
+ 		if ((hnd->usage & (GRALLOC_USAGE_SW_READ_MASK | GRALLOC_USAGE_SW_WRITE_MASK)) ==
+-		    0) {
++			0 &&
++		    (hnd->use_flags & (BO_USE_SW_READ_OFTEN | BO_USE_SW_READ_RARELY |
++				       BO_USE_SW_WRITE_OFTEN | BO_USE_SW_WRITE_RARELY)) == 0) {
+ 			ALOGE("Attempted to lock() a buffer that was not allocated with a "
+ 			      "BufferUsage::CPU_* usage.");
+ 			return -EINVAL;
+-- 
+2.56.1
+

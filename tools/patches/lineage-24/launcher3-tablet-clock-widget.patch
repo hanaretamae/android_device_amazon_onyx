@@ -1,0 +1,42 @@
+Launcher3: a larger clock on the tablet grid's first screen
+
+onyx (8", 600 dp wide in portrait) gets the tablet grid (6x5), where the
+default workspace puts the DeskClock widget at 4x1 under the Google search
+widget, which is not installed: the clock looks small, under an empty row
+(user, test 350). The clock goes to the top at 6x2 (DeskClock scales its
+font to the widget), the search widget below it. Apply in
+packages/apps/Launcher3.
+
+diff --git a/res/xml/default_workspace_6x5.xml b/res/xml/default_workspace_6x5.xml
+index f467df3..b5fbbd0 100644
+--- a/res/xml/default_workspace_6x5.xml
++++ b/res/xml/default_workspace_6x5.xml
+@@ -72,20 +72,20 @@
+ 
+     <!-- Screen 0 -->
+     <appwidget
+-        launcher:packageName="com.google.android.googlequicksearchbox"
+-        launcher:className="com.google.android.googlequicksearchbox.SearchWidgetProvider"
++        launcher:packageName="com.android.deskclock"
++        launcher:className="com.android.alarmclock.DigitalAppWidgetProvider"
+         launcher:screen="0"
+-        launcher:x="1"
++        launcher:x="0"
+         launcher:y="0"
+-        launcher:spanX="4"
+-        launcher:spanY="1" />
++        launcher:spanX="6"
++        launcher:spanY="2" />
+ 
+     <appwidget
+-        launcher:packageName="com.android.deskclock"
+-        launcher:className="com.android.alarmclock.DigitalAppWidgetProvider"
++        launcher:packageName="com.google.android.googlequicksearchbox"
++        launcher:className="com.google.android.googlequicksearchbox.SearchWidgetProvider"
+         launcher:screen="0"
+         launcher:x="1"
+-        launcher:y="1"
++        launcher:y="2"
+         launcher:spanX="4"
+         launcher:spanY="1" />
+ 

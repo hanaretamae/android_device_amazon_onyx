@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- onyx (6.18 vendor image): no OMX.MTK video codecs, which need ION and
+     MediaTek's VPU driver. The V4L2 Codec2 HAL (media_codecs_c2.xml) takes
+     their place. Replaces /vendor/etc/media_codecs_mediatek_video.xml. -->
+<Included>
+</Included>

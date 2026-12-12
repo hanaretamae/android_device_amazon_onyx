@@ -1,0 +1,132 @@
+From 0e349feb1bac78a38df2ecb7b7c7f8883c0396ed Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 14:30:33 +0900
+Subject: [PATCH 04/11] libcamera: Build with Android 13's bionic, libc++ and
+ libyuv
+
+Build the Android HAL inside the Android 13 (LineageOS 20) build:
+- bionic has no pthread_setaffinity_np(): use sched_setaffinity() on the
+  thread's tid (pthread_gettid_np()).
+- its libc++ evaluates common_type<double, Duration> outside SFINAE for
+  duration / Rep2 (LWG 3050), which breaks Duration / Duration: give it a
+  type that Duration does not convert to.
+- clock_recovery.cpp uses std::abs(double) without <cmath>.
+- its libyuv (1732) has no NV12Scale(): scale Y, and U and V split from
+  the CbCr plane.
+---
+ include/libcamera/base/utils.h         | 13 +++++++++++
+ src/android/yuv/post_processor_yuv.cpp | 30 ++++++++++++++++++++++++++
+ src/libcamera/base/thread.cpp          |  6 ++++++
+ src/libcamera/clock_recovery.cpp       |  1 +
+ 4 files changed, 50 insertions(+)
+
+diff --git a/include/libcamera/base/utils.h b/include/libcamera/base/utils.h
+index 9835fd7..c24fc34 100644
+--- a/include/libcamera/base/utils.h
++++ b/include/libcamera/base/utils.h
+@@ -452,3 +452,16 @@ std::ostream &operator<<(std::ostream &os, const Duration &d);
+ } /* namespace utils */
+ 
+ } /* namespace libcamera */
++
++#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 11000 && !defined(__DOXYGEN__)
++/*
++ * Older libc++ (Android 13's included) evaluates common_type<Rep, Rep2>
++ * outside SFINAE when trying duration / Rep2 with Rep2 = Duration, which
++ * breaks Duration / Duration. Give it a type that Duration does not convert
++ * to, so that the overload is discarded.
++ */
++template<>
++struct std::common_type<double, libcamera::utils::Duration> {
++	using type = double;
++};
++#endif
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index c998807..f05ccb1 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -7,7 +7,11 @@
+ 
+ #include "post_processor_yuv.h"
+ 
++#include <vector>
++
++#include <libyuv/planar_functions.h>
+ #include <libyuv/scale.h>
++#include <libyuv/version.h>
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -66,6 +70,31 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 		return;
+ 	}
+ 
++#if LIBYUV_VERSION < 1770
++	/* No NV12Scale(): scale Y, and U and V split out of the UV plane. */
++	const unsigned int sw = (sourceSize_.width + 1) / 2;
++	const unsigned int sh = (sourceSize_.height + 1) / 2;
++	const unsigned int dw = (destinationSize_.width + 1) / 2;
++	const unsigned int dh = (destinationSize_.height + 1) / 2;
++	std::vector<uint8_t> tmp(2 * sw * sh + 2 * dw * dh);
++	uint8_t *su = tmp.data(), *sv = su + sw * sh;
++	uint8_t *du = sv + sw * sh, *dv = du + dw * dh;
++
++	libyuv::ScalePlane(sourceMapped.planes()[0].data(), sourceStride_[0],
++			   sourceSize_.width, sourceSize_.height,
++			   destination->plane(0).data(), destinationStride_[0],
++			   destinationSize_.width, destinationSize_.height,
++			   libyuv::FilterMode::kFilterBilinear);
++	libyuv::SplitUVPlane(sourceMapped.planes()[1].data(), sourceStride_[1],
++			     su, sw, sv, sw, sw, sh);
++	libyuv::ScalePlane(su, sw, sw, sh, du, dw, dw, dh,
++			   libyuv::FilterMode::kFilterBilinear);
++	libyuv::ScalePlane(sv, sw, sw, sh, dv, dw, dw, dh,
++			   libyuv::FilterMode::kFilterBilinear);
++	libyuv::MergeUVPlane(du, dw, dv, dw, destination->plane(1).data(),
++			     destinationStride_[1], dw, dh);
++	int ret = 0;
++#else
+ 	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
+ 				    sourceStride_[0],
+ 				    sourceMapped.planes()[1].data(),
+@@ -78,6 +107,7 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 				    destinationSize_.width,
+ 				    destinationSize_.height,
+ 				    libyuv::FilterMode::kFilterBilinear);
++#endif
+ 	if (ret) {
+ 		LOG(YUV, Error) << "Failed NV12 scaling: " << ret;
+ 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
+diff --git a/src/libcamera/base/thread.cpp b/src/libcamera/base/thread.cpp
+index bcb25ba..95434ab 100644
+--- a/src/libcamera/base/thread.cpp
++++ b/src/libcamera/base/thread.cpp
+@@ -462,7 +462,13 @@ void Thread::setThreadAffinityInternal()
+ 		return;
+ 
+ 	const cpu_set_t &cpuset = data_->cpuset_.value();
++#ifdef __BIONIC__
++	/* Bionic has no pthread_setaffinity_np(). */
++	sched_setaffinity(pthread_gettid_np(thread_.native_handle()),
++			  sizeof(cpuset), &cpuset);
++#else
+ 	pthread_setaffinity_np(thread_.native_handle(), sizeof(cpuset), &cpuset);
++#endif
+ }
+ 
+ /**
+diff --git a/src/libcamera/clock_recovery.cpp b/src/libcamera/clock_recovery.cpp
+index f9ccb6a..bccf51c 100644
+--- a/src/libcamera/clock_recovery.cpp
++++ b/src/libcamera/clock_recovery.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "libcamera/internal/clock_recovery.h"
+ 
++#include <cmath>
+ #include <time.h>
+ 
+ #include <libcamera/base/log.h>
+-- 
+2.56.0
+

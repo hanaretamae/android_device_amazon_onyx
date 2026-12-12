@@ -1,0 +1,26 @@
+# fstab for LineageOS 24 (Android 17) with the stock Fire OS vendor on the
+# 6.18 kernel. Installed as /system/etc/fstab.mt8168 and bind-mounted over the
+# vendor copy by init.onyx.rc, like the LineageOS 20 file
+# (device/amazon/onyx/rootdir/etc/fstab.mt8168). Differences from that file:
+#   - vendor: first_stage_mount, with the platform device path. Android 17's
+#     first stage init no longer reads the device tree fstab
+#     (system/fs/fs_mgr/libfstab/fstab.cpp, ReadDefaultFstab); it reads
+#     /system/etc/fstab.<androidboot.hardware> from the root, which is the
+#     system partition after the 6.18 recovery's handover
+#     (tools/onyx-6.18-initramfs/handover). The /dev/block/platform/bootdevice
+#     link comes from the stock vendor's init.mt8168.rc, which has not run yet.
+#   - userdata: fscrypt policy v2 (6.18 has FS_IOC_ADD_ENCRYPTION_KEY). The
+#     userdata format from LineageOS 20 (v1) is not reused.
+#   - cache: mounted at /metadata by first stage init instead of /cache. Android
+#     17 keeps aconfig storage, vold checkpoints and apexd sessions there, and
+#     /cache is a link to /data/cache (no BOARD_CACHEIMAGE_FILE_SYSTEM_TYPE).
+#     The /cache entry made mount_all fail (docs/PORTING_PLAN.md test 324).
+#
+# <src>                                              <mnt_point>        <type> <mnt_flags>                                            <fs_mgr_flags>
+/dev/block/platform/soc/11230000.mmc/by-name/vendor  /vendor            ext4   ro                                                     wait,first_stage_mount
+/dev/block/platform/bootdevice/by-name/userdata      /data              ext4   noatime,nosuid,nodev,noauto_da_alloc,errors=remount-ro wait,check,formattable,quota,reservedsize=128m,fileencryption=aes-256-xts:aes-256-cts:v2
+/dev/block/platform/soc/11230000.mmc/by-name/cache   /metadata          ext4   noatime,nosuid,nodev,noauto_da_alloc,discard           wait,check,formattable,first_stage_mount
+/dev/block/platform/bootdevice/by-name/nvcfg         /mnt/vendor/nvcfg  ext4   noatime,nosuid,nodev,noauto_da_alloc,discard           wait,check,formattable,notrim
+/devices/platform/soc/11240000.mmc*                  auto               vfat   defaults                                               voldmanaged=sdcard1:auto,encryptable=userdata
+/devices/platform/soc/11201000.usb*                  auto               vfat   defaults                                               voldmanaged=usbotg:auto
+/dev/block/platform/bootdevice/by-name/misc          /misc              emmc   defaults                                               defaults

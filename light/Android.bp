@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// onyx (LineageOS 24): LineageOS's sysfs lights HAL (hardware/lineage/
+// interfaces/light, AIDL android.hardware.light V2) as a vendor APEX for the
+// stock vendor. Android 17's LightsService talks only to the AIDL ILights
+// HAL, so the stock HIDL light@2.0 service no longer sets the backlight
+// (docs/PORTING_PLAN.md test 341). The service finds
+// /sys/class/leds/lcd-backlight, which 6.18 offers (leds-onyx-lcd-backlight).
+// The APEX carries its own libraries, as the stock vendor has none of the
+// current ones.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+prebuilt_etc {
+    name: "android.hardware.light-service.onyx.rc",
+    src: "android.hardware.light-service.onyx.rc",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "android.hardware.light-service.onyx.xml",
+    src: "android.hardware.light-service.onyx.xml",
+    sub_dir: "vintf",
+    installable: false,
+}
+
+apex {
+    name: "com.android.hardware.light.onyx",
+    manifest: "apex_manifest.json",
+    file_contexts: "file_contexts",
+    key: "com.android.hardware.key",
+    certificate: ":com.android.hardware.certificate",
+    updatable: false,
+    vendor: true,
+
+    binaries: ["android.hardware.light-service.lineage"],
+    prebuilts: [
+        "android.hardware.light-service.onyx.rc",
+        "android.hardware.light-service.onyx.xml",
+    ],
+}

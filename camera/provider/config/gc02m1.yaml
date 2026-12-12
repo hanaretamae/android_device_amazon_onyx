@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: CC0-1.0
+# libcamera simple IPA tuning for onyx's rear camera (GC02M1), installed as
+# /system/etc/libcamera/ipa/simple/gc02m1.yaml (docs/PORTING_PLAN.md, test 262).
+# Matched to the stock 4.14 camera's photos of the same scene
+# (tools/fit-onyx-camera-ccm.py): the black level is the sensor's 64 (10 bit,
+# measured on raw frames), the fitted CCM is close to the identity, and the
+# stock images have darker blacks and more saturation, which the contrast and
+# saturation defaults (libcamera 0017) give.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  # The identity: the fit gave no consistent correction; it enables the
+  # saturation control, which is free on the GPU debayer.
+  - Ccm:
+      ccms:
+        - ct: 6500
+          ccm: [ 1, 0, 0,
+                 0, 1, 0,
+                 0, 0, 1 ]
+  - Adjust:
+      contrast: 1.3
+      saturation: 1.1
+  - Agc:
+...

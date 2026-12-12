@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+
+     onyx (LineageOS 24): features that Android 10 and later expect from
+     handheld_core_hardware.xml, which the stock Fire OS 7 vendor's Android 9
+     copy lacks.
+
+     android.software.secure_lock_screen: without it Settings offers no PIN,
+     pattern or password (LockPatternUtils.hasSecureLockScreen; setup's screen
+     lock step could not be used in docs/PORTING_PLAN.md test 343).
+
+     Not in the system image: in the vendor addon (Android.bp, onyx-vendor-addon) as
+     /etc/permissions/onyx_g3_features.xml,
+     next to the stock handheld_core_hardware.xml.
+-->
+<permissions>
+    <feature name="android.software.secure_lock_screen" />
+</permissions>

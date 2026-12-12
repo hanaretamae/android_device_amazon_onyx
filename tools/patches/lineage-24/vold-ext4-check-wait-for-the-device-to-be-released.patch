@@ -1,0 +1,48 @@
+vold: wait for the device to be released before e2fsck.
+
+ext4::Check() mounts the volume to replay the journal and unmounts it,
+then runs e2fsck. When the first umount() fails with EBUSY (another
+reference holds the new mount, e.g. while zygote creates mount namespaces
+for app processes), the retry one second later succeeds, but the
+superblock can outlive it for a moment, and e2fsck cannot open the device
+exclusively: "Process exited with code: 8", "failed filesystem check:
+Device or resource busy", and the adopted microSD stays unmountable until
+it is mounted again (onyx tests 420, 422 and 427, U-17). Wait up to five
+seconds until the device can be opened with O_EXCL.
+
+diff --git a/fs/Ext4.cpp b/fs/Ext4.cpp
+index bec25f1..acdb525 100644
+--- a/fs/Ext4.cpp
++++ b/fs/Ext4.cpp
+@@ -98,6 +98,31 @@ status_t Check(const std::string& source, const std::string& target, bool truste
+                          << strerror(errno);
+             sleep(1);
+         }
++
++        /*
++         * umount() can return before the filesystem is released: when the
++         * first attempt fails with EBUSY because another reference (e.g. a
++         * copy of the mount in a mount namespace that is being created)
++         * holds it, the superblock goes only when that reference is
++         * dropped. e2fsck would then fail to open the device exclusively
++         * (exit 8) and the volume would be left unmountable. Wait until the
++         * device can be opened exclusively.
++         */
++        for (i = 0; i < 50; i++) {
++            int fd = open(c_source, O_RDONLY | O_EXCL | O_CLOEXEC);
++            if (fd >= 0) {
++                close(fd);
++                break;
++            }
++            if (errno != EBUSY) {
++                break;
++            }
++            if (i == 0) {
++                LOG(WARNING) << __func__ << "(): " << c_source
++                             << " still in use after umount; waiting";
++            }
++            usleep(100 * 1000);
++        }
+     }
+ 
+     /*

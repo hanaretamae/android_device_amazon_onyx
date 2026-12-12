@@ -1,0 +1,40 @@
+Subject: [PATCH] V4L2Encoder: Set H.264 header mode separately
+
+V4L2 validates a batch of control values before applying it. At 1080p on
+onyx the display's 65.51 Hz can make Codec2 request H.264 level 5.0. The
+encoder rejects this level, leaving the header mode at SEPARATE when the
+settings are batched. Its separate headers and first frame then share
+one timestamp, which can cause Codec2 to lose the work for the frame.
+
+Keep the optional settings together and request joined headers in a
+separate ioctl. A rejected level then leaves the driver's supported
+default in place while headers are still joined to the first frame.
+
+---
+diff --git a/v4l2/V4L2Encoder.cpp b/v4l2/V4L2Encoder.cpp
+index 1f34350..f9173b0 100644
+--- a/v4l2/V4L2Encoder.cpp
++++ b/v4l2/V4L2Encoder.cpp
+@@ -668,12 +668,17 @@ bool V4L2Encoder::configureH264(C2Config::profile_t outputProfile,
+             static_cast<int32_t>(outputH264Level.value_or(V4L2_MPEG_VIDEO_H264_LEVEL_4_0));
+     h264Ctrls.emplace_back(V4L2_CID_MPEG_VIDEO_H264_LEVEL, h264Level);
+ 
+-    // Ask not to put SPS and PPS into separate bitstream buffers.
+-    h264Ctrls.emplace_back(V4L2_CID_MPEG_VIDEO_HEADER_MODE,
+-                           V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
++    if (!mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, std::move(h264Ctrls))) {
++        ALOGW("Optional H.264 controls rejected (level %d)", h264Level);
++    }
+ 
+-    // Ignore return value as these controls are optional.
+-    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, std::move(h264Ctrls));
++    // Set this independently: an unsupported level in the optional controls
++    // must not leave MediaTek's separate headers on the capture queue.
++    if (!mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
++                             {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEADER_MODE,
++                                          V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME)})) {
++        ALOGW("Driver declined joined H.264 headers");
++    }
+ 
+     return true;
+ }

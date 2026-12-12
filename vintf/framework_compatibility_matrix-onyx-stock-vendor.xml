@@ -1,0 +1,104 @@
+<!--
+  Requirements that Android 17 has no matrix for, added for the stock
+  Fire OS 7 vendor (target-level 3, sepolicy 28.0).
+  The HAL list is the stock vendor manifest entries that neither
+  compatibility_matrix.3.xml nor the Android 17 matrices declare.
+-->
+<compatibility-matrix version="1.0" type="framework" level="3">
+    <hal format="hidl" optional="true">
+        <name>fireos.hardware.amazonthermal</name>
+        <version>1.1</version>
+        <interface>
+            <name>IAmazonThermal</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>fireos.hardware.audio</name>
+        <version>4.0</version>
+        <interface>
+            <name>IDevicesFactory</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>fireos.hardware.audiosignalprocessor</name>
+        <version>1.0</version>
+        <interface>
+            <name>IHalAudioSignalProcessor</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>fireos.hardware.connectivity.networkpower</name>
+        <version>1.0</version>
+        <interface>
+            <name>INetworkPower</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>fireos.hardware.connectivity</name>
+        <version>1.0</version>
+        <interface>
+            <name>IFastConnect</name>
+            <instance>default</instance>
+        </interface>
+        <interface>
+            <name>IWifiCsa</name>
+            <instance>default</instance>
+        </interface>
+        <interface>
+            <name>IWifiDriver</name>
+            <instance>default</instance>
+        </interface>
+        <interface>
+            <name>IWifiThermalThrottle</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>fireos.hardware.fireosdha</name>
+        <version>2.0</version>
+        <interface>
+            <name>IFireOsDha</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>fireos.hardware.idme</name>
+        <version>1.1</version>
+        <interface>
+            <name>IIdme</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>vendor.dolby.hardware.dms</name>
+        <version>1.0</version>
+        <interface>
+            <name>IDms</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>vendor.mediatek.hardware.keymanage</name>
+        <version>1.0</version>
+        <interface>
+            <name>IKeymanage</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl" optional="true">
+        <name>vendor.mediatek.hardware.power</name>
+        <version>2.0</version>
+        <interface>
+            <name>IPower</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <sepolicy>
+        <kernel-sepolicy-version>30</kernel-sepolicy-version>
+        <sepolicy-version>28.0</sepolicy-version>
+    </sepolicy>
+</compatibility-matrix>

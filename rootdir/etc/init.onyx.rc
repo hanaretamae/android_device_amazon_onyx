@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# LineageOS 24 version of device/amazon/onyx/rootdir/etc/init.onyx.rc.
+# The stock vendor runs "mount_all /vendor/etc/fstab.mt8168" in "on fs", and
+# vold reads the same file. Put the Android 17 compatible fstab over it first.
+# /vendor is already mounted by first stage init (fstab.mt8168,
+# first_stage_mount).
+on init
+    mount none /system/etc/fstab.mt8168 /vendor/etc/fstab.mt8168 bind
+    # Drop the stock voice_dsp audio module, which Android 13 and later cannot
+    # parse (device/amazon/onyx/rootdir/etc/voice_dsp_audio_policy_configuration.xml).
+    mount none /system/etc/onyx/voice_dsp_audio_policy_configuration.xml /vendor/etc/voice_dsp_audio_policy_configuration.xml bind
+    # /metadata is the cache partition (fstab.mt8168), whose root earlier
+    # Android versions left at system:cache 0770 for /cache. zygote then cannot
+    # reach /metadata/aconfig (AccessDeniedException), every platform aconfig
+    # flag reads as missing and system_server stops on "Invalid feature flag"
+    # (docs/PORTING_PLAN.md test 336). Let others search it, as for a
+    # dedicated metadata partition; the directories below keep their modes.
+    chmod 0771 /metadata
+    # Wi-Fi and Bluetooth: the stock vendor's init.wmt_drv.rc and
+    # init.wlan_drv.rc insmod /vendor/lib/modules/<name>.ko, which are 4.14
+    # builds (6.18: "Exec format error", test 341). The 6.18 vendor install
+    # keeps 6.18 builds (tools/build-conn-modules-618.sh) under onyx-6.18/;
+    # put them over the stock names, as the LineageOS 20 tree's
+    # init.onyx-conn.rc does.
+    mount none /vendor/lib/modules/onyx-6.18/wmt_drv.ko /vendor/lib/modules/wmt_drv.ko bind
+    mount none /vendor/lib/modules/onyx-6.18/wmt_chrdev_wifi.ko /vendor/lib/modules/wmt_chrdev_wifi.ko bind
+    mount none /vendor/lib/modules/onyx-6.18/wlan_drv_gen4m.ko /vendor/lib/modules/wlan_drv_gen4m.ko bind
+    mount none /vendor/lib/modules/onyx-6.18/bt_drv.ko /vendor/lib/modules/bt_drv.ko bind
+
+# Audio routing on 6.18 (mt8365-mt6357). The AOSP AIDL audio HAL
+# (audio/Android.bp) opens PCM 0 and 3 but sets no mixer controls, so DL1_FE
+# had no backend ("no backend DAIs enabled", pcm_open EINVAL, test 342). Set
+# the paths and gains that the G2 HAL (device/amazon/onyx/audio-618/
+# audio_hw.c, mixer_init, select_devices, select_input) sets: DL1 through
+# the AFE interconnect and ADDA to the speaker (0 dB), the built-in mic
+# (18 dB) to VUL. The headphone jack is not switched yet. Runs as su
+# (userdebug test builds): tinymix has no domain of its own.
+on boot
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "O03 I05 Switch" "1"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "O04 I06 Switch" "1"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "INT ADDA O03_O04 Switch" "1"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "Headphone Left Source" "DAC"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "Headphone Right Source" "DAC"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "Headphone Volume" "10"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "Speaker Switch" "1"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "Headphone Switch" "0"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "AIN Mux" "INT ADC"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "O09 I03 Switch" "1"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "O10 I04 Switch" "1"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "Mic Type Mux" "ACC"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "PGA L Mux" "AIN0"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "PGA R Mux" "AIN2"
+    exec u:r:su:s0 root audio -- /system/bin/tinymix "Mic Volume" "3"
+
+# Speaker or headphones from the 3.5 mm jack, with the G2 HAL's gains
+# (device/amazon/onyx-g3/audio-jack). su like the tinymix lines above
+# (userdebug test builds).
+service onyx-audio-jack /system/bin/onyx-audio-jack
+    class main
+    user root
+    group audio input
+    seclabel u:r:su:s0
+
+# zram. The stock vendor runs "swapon_all /fstab.enableswap", which only the
+# Fire OS system image provides.
+on property:sys.boot_completed=1
+    swapon_all /system/etc/fstab.zram
+
+# Debug runs (androidboot.selinux=permissive from the 6.18 test DTB): copy
+# logcat to the kernel log, which the 6.18 recovery keeps in its early-log
+# area, so failures before adbd are readable afterwards. Info and above:
+# test 327 stopped in vdc cryptfs init_user0 with nothing from vold, whose
+# progress messages are at info.
+service onyx_logcat_kmsg /system/bin/logcat -b main -b system -b crash -v brief *:I
+    user root
+    group root log
+    stdio_to_kmsg
+    disabled
+    oneshot
+
+on post-fs && property:ro.boot.selinux=permissive
+    start onyx_logcat_kmsg
+
+# 4 MiB log buffers on debuggable builds while G3 is under test: with the
+# default 256 KiB the camera provider's start had left the main buffer before
+# adb could read it (tests 349 to 351). logd takes ro.logd.size only on
+# automotive and desktop devices (system/logging/logd/LogSize.cpp), but a
+# client with the log group may still resize the buffers.
+on property:logd.ready=true && property:ro.debuggable=1
+    exec - logd log -- /system/bin/logcat -b all -G 4M

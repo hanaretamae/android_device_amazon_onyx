@@ -1,0 +1,22 @@
+diff --git a/android/Android.mk b/android/Android.mk
+index 0b4eaf6..10215f2 100644
+--- a/android/Android.mk
++++ b/android/Android.mk
+@@ -111,6 +111,17 @@ endif
+ MESON_GEN_PKGCONFIGS += android.hardware.graphics.mapper:4.0
+ endif
+ 
++# BOARD_MESA3D_STATIC_VENDOR_DEPS=true: link libc++, libcutils and libdrm
++# statically, for a vendor whose same-process HALs resolve libraries from an
++# older VNDK (onyx: the stock Android 9 vendor, VNDK 28, whose libc++ lacks
++# __libcpp_verbose_abort and whose libcutils lacks atrace_get_enabled_tags)
++# and whose own /vendor/lib must not get newer copies of them.
++ifeq ($(BOARD_MESA3D_STATIC_VENDOR_DEPS),true)
++LOCAL_SHARED_LIBRARIES := $(filter-out libc++ libcutils libdrm,$(LOCAL_SHARED_LIBRARIES))
++LOCAL_STATIC_LIBRARIES += libcutils libdrm libbase
++LOCAL_CXX_STL := libc++_static
++endif
++
+ __MY_SHARED_LIBRARIES := $(LOCAL_SHARED_LIBRARIES)
+ 
+ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 30; echo $$?), 0)

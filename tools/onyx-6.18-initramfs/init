@@ -1,0 +1,70 @@
+#!/bin/busybox sh
+# First-boot init for android17-6.18 on onyx (docs/PORTING_PLAN.md, Step G1-c).
+# Reads only unless the image carries /early-log (can write the recovery tail)
+# or /handover (hands the boot over to Android on the eMMC). It logs what the kernel
+# found to the kernel log (kept in ramoops), gives a shell on the USB ACM port,
+# and then waits. If the image has an /autotest script (tools/mkbootimg-onyx-6.18.sh
+# <...> <autotest>), init runs it, logs its output, and reboots: LK has cleared
+# the recovery flag by then, so the device comes back in the normal boot, where
+# console-ramoops holds this log.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mkdir -p /proc /sys /dev /tmp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t configfs configfs /sys/kernel/config
+
+log() { echo "onyx-init: $*" > /dev/kmsg; }
+log "started; $(uname -r)"
+. /wdt-fallback
+log "cmdline: $(cat /proc/cmdline)"
+# Start persistent logging before any optional module can hang.
+if [ -f /early-log ]; then . /early-log; fi
+# Modules the image carries (tools/mkbootimg-onyx-6.18.sh, ONYX_MODULES).
+# An autotest with the line "# onyx-autotest: loads modules" loads them itself.
+if [ -f /modules-load ] && ! grep -q '^# onyx-autotest: loads modules' /autotest 2>/dev/null; then
+	for m in $(cat /modules-load); do
+		log "module: $m loading"
+		if modprobe "$m"; then log "module: $m"; else log "module: $m failed"; fi
+	done
+fi
+log "mmc: $(ls /sys/bus/mmc/devices 2>&1 | tr '\n' ' ')"
+while read -r major minor blocks name; do
+	case "$name" in mmcblk0|mmcblk0boot*|mmcblk0rpmb) log "block: $name $blocks KiB" ;; esac
+done < /proc/partitions
+log "partitions: $(grep -c mmcblk0p /proc/partitions)"
+log "fb: $(ls /sys/class/graphics 2>&1 | tr '\n' ' ')"
+log "udc: $(ls /sys/class/udc 2>&1 | tr '\n' ' ')"
+log "deferred: $(cat /sys/kernel/debug/devices_deferred 2>/dev/null | tr '\n' ';')"
+
+# Hand over to Android's init on the system partition (it does not return
+# unless it decides not to; see tools/onyx-6.18-initramfs/handover).
+if [ -f /handover ]; then . /handover; fi
+
+udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+if [ -n "$udc" ]; then
+	g=/sys/kernel/config/usb_gadget/g1
+	mkdir -p $g/strings/0x409 $g/configs/c.1 $g/functions/acm.GS0
+	echo 0x1d6b > $g/idVendor
+	echo 0x0104 > $g/idProduct
+	echo "Lineage-KFONWI" > $g/strings/0x409/manufacturer
+	echo "onyx 6.18 bring-up" > $g/strings/0x409/product
+	echo "bringup" > $g/strings/0x409/serialnumber
+	ln -s $g/functions/acm.GS0 $g/configs/c.1/
+	echo "$udc" > $g/UDC && log "usb: acm on $udc"
+	(while :; do setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 1; done) &
+fi
+
+log "ready"
+if [ -x /autotest ]; then
+	# Reboot even if the test hangs.
+	(sleep 150; log "autotest: timeout, rebooting"; sync; reboot -f) &
+	log "autotest: start"
+	/autotest 2>&1 | while IFS= read -r line; do log "autotest: $line"; done
+	log "autotest: end; rebooting in 5 s"
+	sleep 5
+	sync
+	reboot -f
+fi
+while :; do sleep 3600; done

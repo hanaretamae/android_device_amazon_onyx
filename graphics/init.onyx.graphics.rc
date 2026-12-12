@@ -1,0 +1,29 @@
+# The display stack for the stock Fire OS 7 vendor on 6.18 (vendor addon,
+# docs/adr/0006-g3-display-stack-aosp-modern.md). The addon is laid over
+# /vendor only on 6.18, so this file is not seen by the 4.14 kernel.
+#
+# The composer (HWC3) and the allocator with the stable-C mapper are vendor
+# APEXes with AIDL services. Mesa reads buffers through the gralloc0 module
+# gralloc.onyx618 (Android.bp), and libhardware takes ro.hardware.gralloc
+# first.
+on early-init
+    setprop ro.hardware.egl mesa
+    setprop ro.hardware.gralloc onyx618
+
+# The stock HIDL allocator 2.0 stays: the stock VNDK 28 vendor processes
+# (media.omx, the MediaTek camera and codec services) allocate through it, and
+# without it they wait for it forever (test 400). Its passthrough
+# implementation loads gralloc.onyx618 (minigbm) through ro.hardware.gralloc
+# above, so their buffers are minigbm buffers that the stable-C mapper reads.
+# The framework uses the AIDL allocator, which libui prefers.
+#
+# The stock HIDL composer 2.1 would load the MediaTek hwcomposer, which does
+# not work on 6.18 and must not open the display. init reads this file after
+# the stock android.hardware.graphics.composer@2.1-service.rc of the same
+# directory, so this definition replaces it, and the service never starts.
+service vendor.hwcomposer-2-1 /vendor/bin/hw/android.hardware.graphics.composer@2.1-service
+    override
+    class hal
+    user system
+    disabled
+    oneshot

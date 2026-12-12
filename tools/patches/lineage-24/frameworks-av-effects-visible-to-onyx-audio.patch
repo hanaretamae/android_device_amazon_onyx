@@ -1,0 +1,85 @@
+libeffects: let the onyx audio APEX use the AIDL effect libraries
+
+The AIDL effect libraries are visible only to AOSP's audio APEX
+(hardware/interfaces/audio/aidl/default). onyx carries the AIDL audio HAL
+in its own, smaller vendor APEX (device/amazon/onyx/audio, the G3 tree
+synced there), which now also carries the bundle, reverb, downmix,
+dynamics processing, loudness enhancer, preprocessing and visualizer
+libraries: AudioFX crashes without an equalizer (docs/PORTING_PLAN.md,
+test 350). Apply in frameworks/av.
+
+diff --git a/media/libeffects/downmix/Android.bp b/media/libeffects/downmix/Android.bp
+index 29c2774..5dbfd6a 100644
+--- a/media/libeffects/downmix/Android.bp
++++ b/media/libeffects/downmix/Android.bp
+@@ -70,5 +70,6 @@ cc_library_shared {
+     relative_install_path: "soundfx",
+     visibility: [
+         "//hardware/interfaces/audio/aidl/default:__subpackages__",
++        "//device/amazon/onyx/audio",
+     ],
+ }
+diff --git a/media/libeffects/dynamicsproc/Android.bp b/media/libeffects/dynamicsproc/Android.bp
+index 3166111..7620126 100644
+--- a/media/libeffects/dynamicsproc/Android.bp
++++ b/media/libeffects/dynamicsproc/Android.bp
+@@ -95,5 +95,6 @@ cc_library_shared {
+ 
+     visibility: [
+         "//hardware/interfaces/audio/aidl/default:__subpackages__",
++        "//device/amazon/onyx/audio",
+     ],
+ }
+diff --git a/media/libeffects/loudness/Android.bp b/media/libeffects/loudness/Android.bp
+index 2aad421..e0a496b 100644
+--- a/media/libeffects/loudness/Android.bp
++++ b/media/libeffects/loudness/Android.bp
+@@ -71,5 +71,6 @@ cc_library_shared {
+     relative_install_path: "soundfx",
+     visibility: [
+         "//hardware/interfaces/audio/aidl/default:__subpackages__",
++        "//device/amazon/onyx/audio",
+     ],
+ }
+diff --git a/media/libeffects/lvm/wrapper/Android.bp b/media/libeffects/lvm/wrapper/Android.bp
+index d055368..61fb52d 100644
+--- a/media/libeffects/lvm/wrapper/Android.bp
++++ b/media/libeffects/lvm/wrapper/Android.bp
+@@ -130,6 +130,7 @@ cc_library_shared {
+     relative_install_path: "soundfx",
+     visibility: [
+         "//hardware/interfaces/audio/aidl/default:__subpackages__",
++        "//device/amazon/onyx/audio",
+     ],
+ }
+ 
+@@ -160,5 +161,6 @@ cc_library_shared {
+     relative_install_path: "soundfx",
+     visibility: [
+         "//hardware/interfaces/audio/aidl/default:__subpackages__",
++        "//device/amazon/onyx/audio",
+     ],
+ }
+diff --git a/media/libeffects/preprocessing/Android.bp b/media/libeffects/preprocessing/Android.bp
+index 01fa47b..092a671 100644
+--- a/media/libeffects/preprocessing/Android.bp
++++ b/media/libeffects/preprocessing/Android.bp
+@@ -92,5 +92,6 @@ cc_library_shared {
+     relative_install_path: "soundfx",
+     visibility: [
+         "//hardware/interfaces/audio/aidl/default:__subpackages__",
++        "//device/amazon/onyx/audio",
+     ],
+ }
+diff --git a/media/libeffects/visualizer/Android.bp b/media/libeffects/visualizer/Android.bp
+index 5cbcab3..3740cc5 100644
+--- a/media/libeffects/visualizer/Android.bp
++++ b/media/libeffects/visualizer/Android.bp
+@@ -71,6 +71,7 @@ cc_library_shared {
+     relative_install_path: "soundfx",
+     visibility: [
+         "//hardware/interfaces/audio/aidl/default:__subpackages__",
++        "//device/amazon/onyx/audio",
+     ],
+ }
+ 

@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// onyx (LineageOS 24): the 6.18 camera HAL as a vendor APEX. MediaTek's
+// camerahalserver cannot run on 6.18 (no MTK camera drivers); libcamera's
+// Android HAL (the simple pipeline with the software ISP on the GPU, as in the
+// LineageOS 20 tree, docs/PORTING_PLAN.md tests 241 onwards) runs in AOSP's
+// legacy provider (service.cpp) as ICameraProvider/internal/0.
+//
+// libcamera is built with meson (../libcamera/Android.mk, `m libcamera-meson`,
+// prefix /apex/com.android.hardware.camera.provider.onyx) and staged into
+// prebuilt/ by tools/stage-onyx-g3-libcamera.sh before this APEX is built:
+//   prebuilt/libcamera.so, libcamera-base.so, libcamera-hal.so
+//   prebuilt/ipa_soft_simple.so, ipa_soft_simple.so.sign (the signature is
+//     of the stripped module: installed unchanged in etc/libcamera/ipa-modules)
+//   prebuilt/uncalibrated.yaml
+// Vendor APEXes carry their own libraries: the stock vendor has only the
+// VNDK 28 ones.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "android.hardware.camera.provider-service.onyx",
+    vendor: true,
+    relative_install_path: "hw",
+    installable: false,
+    srcs: ["service.cpp"],
+    // LegacyCameraProviderImpl_2_4.h includes the camera HAL, CameraModule
+    // and device impl headers, which -legacy does not export: as in
+    // hardware/interfaces/camera/provider/2.4/default/Android.bp.
+    shared_libs: [
+        "android.hardware.camera.common@1.0",
+        "android.hardware.camera.device@1.0",
+        "android.hardware.camera.device@3.2",
+        "android.hardware.camera.device@3.3",
+        "android.hardware.camera.device@3.4",
+        "android.hardware.camera.device@3.5",
+        "android.hardware.camera.provider@2.4",
+        "android.hardware.camera.provider@2.4-legacy",
+        "camera.device@1.0-impl",
+        "camera.device@3.2-impl",
+        "camera.device@3.3-impl",
+        "camera.device@3.4-impl",
+        "camera.device@3.5-impl",
+        "libcamera_metadata",
+        "libcutils",
+        "libhardware",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+    static_libs: ["android.hardware.camera.common@1.0-helper"],
+    header_libs: [
+        "camera.device@3.4-impl_headers",
+        "camera.device@3.5-impl_headers",
+        "libhardware_headers",
+    ],
+}
+
+cc_prebuilt_library_shared {
+    name: "libcamera-onyx",
+    stem: "libcamera",
+    vendor: true,
+    installable: false,
+    compile_multilib: "64",
+    srcs: ["prebuilt/libcamera.so"],
+    strip: {
+        none: true,
+    },
+    check_elf_files: false,
+    shared_libs: [
+        "libcamera-base-onyx",
+        "libc++",
+        "libcutils",
+        "libexif",
+        "libhardware",
+        "liblog",
+        "libEGL",
+        "libGLESv2",
+    ],
+}
+
+cc_prebuilt_library_shared {
+    name: "libcamera-base-onyx",
+    stem: "libcamera-base",
+    vendor: true,
+    installable: false,
+    compile_multilib: "64",
+    srcs: ["prebuilt/libcamera-base.so"],
+    strip: {
+        none: true,
+    },
+    check_elf_files: false,
+    shared_libs: [
+        "libc++",
+        "liblog",
+    ],
+}
+
+// libcamera's Android HAL as camera.<ro.board.platform>.so.
+cc_prebuilt_library_shared {
+    name: "camera.mt8168",
+    vendor: true,
+    installable: false,
+    compile_multilib: "64",
+    relative_install_path: "hw",
+    srcs: ["prebuilt/libcamera-hal.so"],
+    strip: {
+        none: true,
+    },
+    check_elf_files: false,
+    shared_libs: [
+        "libcamera-onyx",
+        "libcamera-base-onyx",
+        "libc++",
+        "libcutils",
+        "libexif",
+        "libhardware",
+        "liblog",
+    ],
+}
+
+prebuilt_etc {
+    name: "ipa_soft_simple.so.onyx",
+    src: "prebuilt/ipa_soft_simple.so",
+    filename: "ipa_soft_simple.so",
+    sub_dir: "libcamera/ipa-modules",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "ipa_soft_simple.so.sign.onyx",
+    src: "prebuilt/ipa_soft_simple.so.sign",
+    filename: "ipa_soft_simple.so.sign",
+    sub_dir: "libcamera/ipa-modules",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "libcamera_camera_hal.yaml.onyx",
+    src: "config/camera_hal.yaml",
+    filename: "camera_hal.yaml",
+    sub_dir: "libcamera",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "libcamera_configuration.yaml.onyx",
+    src: "config/configuration.yaml",
+    filename: "configuration.yaml",
+    sub_dir: "libcamera",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "libcamera_ipa_simple_gc02m1.yaml.onyx",
+    src: "config/gc02m1.yaml",
+    filename: "gc02m1.yaml",
+    sub_dir: "libcamera/ipa/simple",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "libcamera_ipa_simple_gc2375h.yaml.onyx",
+    src: "config/gc2375h.yaml",
+    filename: "gc2375h.yaml",
+    sub_dir: "libcamera/ipa/simple",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "libcamera_ipa_simple_uncalibrated.yaml.onyx",
+    src: "prebuilt/uncalibrated.yaml",
+    filename: "uncalibrated.yaml",
+    sub_dir: "libcamera/ipa/simple",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "android.hardware.camera.provider-service.onyx.rc",
+    src: "android.hardware.camera.provider-service.onyx.rc",
+    installable: false,
+}
+
+linker_config {
+    name: "com.android.hardware.camera.provider.onyx-linker-config",
+    src: "linker.config.json",
+    installable: false,
+}
+
+apex {
+    name: "com.android.hardware.camera.provider.onyx",
+    manifest: "apex_manifest.json",
+    file_contexts: "file_contexts",
+    key: "com.android.hardware.key",
+    certificate: ":com.android.hardware.certificate",
+    updatable: false,
+    vendor: true,
+
+    binaries: ["android.hardware.camera.provider-service.onyx"],
+    native_shared_libs: [
+        "camera.mt8168",
+        // libcamera's HAL reads minigbm's plane layout from the gralloc0
+        // module (tools/patches/libcamera/0009). In a vendor APEX, libhardware
+        // looks for HAL modules only in the same APEX (lib64/hw), so the APEX
+        // carries its own copy (test 403: hw_get_module failed, -ENODEV).
+        "gralloc.onyx618",
+        "libcamera-onyx",
+        "libcamera-base-onyx",
+    ],
+    prebuilts: [
+        "android.hardware.camera.provider-service.onyx.rc",
+        "com.android.hardware.camera.provider.onyx-linker-config",
+        "ipa_soft_simple.so.onyx",
+        "ipa_soft_simple.so.sign.onyx",
+        "libcamera_camera_hal.yaml.onyx",
+        "libcamera_configuration.yaml.onyx",
+        "libcamera_ipa_simple_gc02m1.yaml.onyx",
+        "libcamera_ipa_simple_gc2375h.yaml.onyx",
+        "libcamera_ipa_simple_uncalibrated.yaml.onyx",
+    ],
+}
+
+// In the vendor addon (onyx-vendor-addon, ../../Android.bp): camerahalserver.rc
+// replaces the stock /vendor/etc/init/camerahalserver.rc (MediaTek's HAL
+// server stays disabled), and ueventd.camera.rc is /vendor/etc/ueventd.rc,
+// which the stock vendor lacks (the media controller and sub-devices for the
+// provider, which runs as cameraserver).
+
+prebuilt_etc {
+    name: "camerahalserver.rc.onyx",
+    src: "camerahalserver.rc",
+    filename: "camerahalserver.rc",
+    sub_dir: "init",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "ueventd.rc.onyx",
+    src: "ueventd.camera.rc",
+    filename: "ueventd.rc",
+    vendor: true,
+}

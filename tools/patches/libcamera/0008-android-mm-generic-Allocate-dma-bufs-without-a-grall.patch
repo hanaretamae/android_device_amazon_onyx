@@ -1,0 +1,224 @@
+From 9b78af24707968d54f76bbc6dc89d1c0d19ac5ac Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 15:02:18 +0900
+Subject: [PATCH 08/11] android: mm: generic: Allocate dma-bufs without a
+ gralloc0 device
+
+Android 13 devices with gralloc 4 may have no usable gralloc0 allocation
+device: on onyx (minigbm) gralloc_open() succeeds without one, and the
+first internal buffer crashed the provider. The internal buffers are only
+used by the HAL's post-processors and libcamera, so allocate them as
+dma-bufs (CMA heap, system heap or udmabuf) when there is no device. They
+are laid out with the libcamera stream's stride, which the allocator now
+receives, as the pipeline writes with it.
+---
+ src/android/camera_stream.cpp                 |  3 +-
+ src/android/frame_buffer_allocator.h          | 10 ++-
+ .../mm/cros_frame_buffer_allocator.cpp        |  6 +-
+ .../mm/generic_frame_buffer_allocator.cpp     | 82 +++++++++++++++----
+ 4 files changed, 80 insertions(+), 21 deletions(-)
+
+diff --git a/src/android/camera_stream.cpp b/src/android/camera_stream.cpp
+index ad26703..70e8181 100644
+--- a/src/android/camera_stream.cpp
++++ b/src/android/camera_stream.cpp
+@@ -234,7 +234,8 @@ FrameBuffer *CameraStream::getBuffer()
+ 		 */
+ 		auto frameBuffer = allocator_->allocate(HAL_PIXEL_FORMAT_YCBCR_420_888,
+ 							configuration().size,
+-							camera3Stream_->usage);
++							camera3Stream_->usage,
++							configuration().stride);
+ 		allocatedBuffers_.push_back(std::move(frameBuffer));
+ 		buffers_.emplace_back(allocatedBuffers_.back().get());
+ 	}
+diff --git a/src/android/frame_buffer_allocator.h b/src/android/frame_buffer_allocator.h
+index 3e68641..e6979ad 100644
+--- a/src/android/frame_buffer_allocator.h
++++ b/src/android/frame_buffer_allocator.h
+@@ -31,9 +31,12 @@ public:
+ 	 * FrameBuffer owns the underlying buffer. Returns nullptr on failure.
+ 	 * Note: The returned FrameBuffer needs to be destroyed before
+ 	 * PlatformFrameBufferAllocator is destroyed.
++	 * stride is the libcamera stream's (of the first plane), which
++	 * allocators that choose the layout themselves use.
+ 	 */
+ 	std::unique_ptr<HALFrameBuffer> allocate(
+-		int halPixelFormat, const libcamera::Size &size, uint32_t usage);
++		int halPixelFormat, const libcamera::Size &size, uint32_t usage,
++		unsigned int stride);
+ };
+ 
+ #define PUBLIC_FRAME_BUFFER_ALLOCATOR_IMPLEMENTATION			\
+@@ -48,9 +51,10 @@ PlatformFrameBufferAllocator::~PlatformFrameBufferAllocator()		\
+ std::unique_ptr<HALFrameBuffer> 					\
+ PlatformFrameBufferAllocator::allocate(int halPixelFormat,		\
+ 				       const libcamera::Size &size,	\
+-				       uint32_t usage)			\
++				       uint32_t usage,			\
++				       unsigned int stride)		\
+ {									\
+-	return _d()->allocate(halPixelFormat, size, usage);		\
++	return _d()->allocate(halPixelFormat, size, usage, stride);	\
+ }
+ 
+ #endif /* __ANDROID_FRAME_BUFFER_ALLOCATOR_H__ */
+diff --git a/src/android/mm/cros_frame_buffer_allocator.cpp b/src/android/mm/cros_frame_buffer_allocator.cpp
+index 7ec116e..c3e9550 100644
+--- a/src/android/mm/cros_frame_buffer_allocator.cpp
++++ b/src/android/mm/cros_frame_buffer_allocator.cpp
+@@ -49,13 +49,15 @@ public:
+ 	}
+ 
+ 	std::unique_ptr<HALFrameBuffer>
+-	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage);
++	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage,
++		 unsigned int stride);
+ };
+ 
+ std::unique_ptr<HALFrameBuffer>
+ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
+ 						const libcamera::Size &size,
+-						uint32_t usage)
++						uint32_t usage,
++						[[maybe_unused]] unsigned int stride)
+ {
+ 	cros::ScopedBufferHandle scopedHandle =
+ 		cros::CameraBufferManager::AllocateScopedBuffer(
+diff --git a/src/android/mm/generic_frame_buffer_allocator.cpp b/src/android/mm/generic_frame_buffer_allocator.cpp
+index 25ad6b0..05209bd 100644
+--- a/src/android/mm/generic_frame_buffer_allocator.cpp
++++ b/src/android/mm/generic_frame_buffer_allocator.cpp
+@@ -12,6 +12,7 @@
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/shared_fd.h>
+ 
++#include "libcamera/internal/dma_buf_allocator.h"
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/framebuffer.h"
+ 
+@@ -74,47 +75,98 @@ public:
+ 	Private(CameraDevice *const cameraDevice)
+ 		: cameraDevice_(cameraDevice),
+ 		  hardwareModule_(nullptr),
+-		  allocDevice_(nullptr)
++		  allocDevice_(nullptr),
++		  dmaBufAllocator_(DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap |
++				   DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
++				   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf)
+ 	{
+ 		hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &hardwareModule_);
+-		ASSERT(hardwareModule_);
++		if (hardwareModule_ &&
++		    (gralloc_open(hardwareModule_, &allocDevice_) || !allocDevice_)) {
++			LOG(HAL, Warning) << "No gralloc allocation device";
++			allocDevice_ = nullptr;
++		}
+ 	}
+ 
+ 	~Private() override;
+ 
+ 	std::unique_ptr<HALFrameBuffer>
+-	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage);
++	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage,
++		 unsigned int stride);
+ 
+ private:
++	std::unique_ptr<HALFrameBuffer>
++	allocateDmaBuf(int halPixelFormat, const libcamera::Size &size,
++		       unsigned int stride);
++
+ 	const CameraDevice *const cameraDevice_;
+ 	const struct hw_module_t *hardwareModule_;
+ 	struct alloc_device_t *allocDevice_;
++	DmaBufAllocator dmaBufAllocator_;
+ };
+ 
+ PlatformFrameBufferAllocator::Private::~Private()
+ {
+ 	if (allocDevice_)
+ 		gralloc_close(allocDevice_);
+-	dlclose(hardwareModule_->dso);
++	if (hardwareModule_)
++		dlclose(hardwareModule_->dso);
++}
++
++/*
++ * Without a gralloc0 allocation device (gralloc 3 and later have none),
++ * allocate the internal buffers, which only the HAL and libcamera use, as
++ * dma-bufs. They have no buffer_handle_t.
++ */
++std::unique_ptr<HALFrameBuffer>
++PlatformFrameBufferAllocator::Private::allocateDmaBuf(int halPixelFormat,
++						      const libcamera::Size &size,
++						      unsigned int stride)
++{
++	const libcamera::PixelFormat pixelFormat =
++		cameraDevice_->capabilities()->toPixelFormat(halPixelFormat);
++	const auto &info = PixelFormatInfo::info(pixelFormat);
++	if (!info.isValid()) {
++		LOG(HAL, Error) << "Unsupported format " << halPixelFormat;
++		return nullptr;
++	}
++
++	if (!stride)
++		stride = info.stride(size.width, 0);
++	std::vector<FrameBuffer::Plane> planes(info.numPlanes());
++	size_t offset = 0;
++	for (auto [i, plane] : utils::enumerate(planes)) {
++		plane.offset = offset;
++		plane.length = info.planeSize(size.height, i, stride);
++		offset += plane.length;
++	}
++
++	UniqueFD fd = dmaBufAllocator_.alloc("libcamera-hal", offset);
++	if (!fd.isValid()) {
++		LOG(HAL, Error) << "Failed to allocate a dma-buf of " << offset;
++		return nullptr;
++	}
++
++	SharedFD shared(std::move(fd));
++	for (auto &plane : planes)
++		plane.fd = shared;
++
++	return std::make_unique<HALFrameBuffer>(planes, nullptr);
+ }
+ 
+ std::unique_ptr<HALFrameBuffer>
+ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
+ 						const libcamera::Size &size,
+-						uint32_t usage)
++						uint32_t usage,
++						unsigned int stride)
+ {
+-	if (!allocDevice_) {
+-		int ret = gralloc_open(hardwareModule_, &allocDevice_);
+-		if (ret) {
+-			LOG(HAL, Fatal) << "gralloc_open() failed: " << ret;
+-			return nullptr;
+-		}
+-	}
++	if (!allocDevice_)
++		return allocateDmaBuf(halPixelFormat, size, stride);
+ 
+-	int stride = 0;
++	int grallocStride = 0;
+ 	buffer_handle_t handle = nullptr;
+ 	int ret = allocDevice_->alloc(allocDevice_, size.width, size.height,
+-				      halPixelFormat, usage, &handle, &stride);
++				      halPixelFormat, usage, &handle, &grallocStride);
+ 	if (ret) {
+ 		LOG(HAL, Error) << "failed buffer allocation: " << ret;
+ 		return nullptr;
+@@ -133,7 +185,7 @@ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
+ 	SharedFD fd{ handle->data[0] };
+ 	size_t offset = 0;
+ 	for (auto [i, plane] : utils::enumerate(planes)) {
+-		const size_t planeSize = info.planeSize(size.height, i, stride);
++		const size_t planeSize = info.planeSize(size.height, i, grallocStride);
+ 
+ 		plane.fd = fd;
+ 		plane.offset = offset;
+-- 
+2.56.0
+

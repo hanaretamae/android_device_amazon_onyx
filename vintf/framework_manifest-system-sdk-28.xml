@@ -1,0 +1,9 @@
+<!--
+  The stock Fire OS 7 vendor matrix requires System SDK 28. Android 17
+  lists 29 and later (PLATFORM_SYSTEMSDK_MIN_VERSION in version_util.mk).
+-->
+<manifest version="1.0" type="framework">
+    <system-sdk>
+        <version>28</version>
+    </system-sdk>
+</manifest>

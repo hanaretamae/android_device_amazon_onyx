@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0
+     Copy to .repo/local_manifests/ of the LineageOS 24 tree.
+     The stock Fire OS vendor is VNDK 28; Android 17 only lists v31..v34.
+     Use the same snapshot as LineageOS 20 (android-13.0.0_r75). -->
+<manifest>
+  <remote name="freedesktop" fetch="https://gitlab.freedesktop.org/" />
+  <project path="prebuilts/vndk/v28" name="platform/prebuilts/vndk/v28" groups="pdk" clone-depth="1" remote="aosp" revision="refs/tags/android-13.0.0_r75" />
+  <!-- Mesa 24.3.4 (panfrost, EGL/GLES) for the vendor addon; LineageOS 24's
+       external/mesa3d builds only Vulkan. Android 17 reads no external/
+       Android.mk but external/mesa/android/Android.mk, hence this path.
+       Apply tools/patches/lineage-24/mesa-0001 and mesa-0002. -->
+  <project path="external/mesa" name="mesa/mesa" remote="freedesktop" revision="refs/tags/mesa-24.3.4" clone-depth="1" />
+</manifest>

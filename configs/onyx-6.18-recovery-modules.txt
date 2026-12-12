@@ -1,0 +1,23 @@
+# Modules that first stage init loads in the LineageOS recovery on 6.18
+# (modules.load.recovery; their dependencies come with them through
+# modules.dep): storage, display, USB (adb, sideload), charger and battery.
+# The list of the recovery of tests 391 and 392. The prebuilt kernel project
+# (tools/make-onyx-g3-kernel-prebuilts.py) turns it into
+# BOARD_RECOVERY_KERNEL_MODULES for the build (docs/adr/0008).
+dm-mod
+ext4
+mediatek-drm
+phy-mtk-mipi-dsi-drv
+panel-ilitek-ili9881c
+phy-mtk-tphy
+mtu3
+libcomposite
+usb_f_fs
+mt6370
+mt6370-adc
+mt6370-regulator
+mt6370-backlight
+mt6370-charger
+adc-battery-helper
+mt6357-battery
+rtc-mt6397

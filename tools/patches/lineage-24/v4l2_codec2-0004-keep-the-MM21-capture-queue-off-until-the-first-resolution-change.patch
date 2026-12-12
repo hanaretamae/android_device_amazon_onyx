@@ -1,0 +1,66 @@
+From c07db17989d8d011368c98ff77014069577367ad Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 04:10:08 +0900
+Subject: [PATCH] V4L2Decoder: Keep the MM21 capture queue off until the first
+ resolution change
+
+MediaTek's stateful decoder decodes the first frames into whatever
+capture buffers are queued. The minimal MM21 buffers queued before the
+first resolution change are too small for the stream, so the driver
+failed to map them for the SPS, PPS and key frame ("cannot map frame
+contiguously"), the key frame was lost, and no frame ever came out
+(onyx, test 365). Leave the capture queue off until the first resolution
+change, as before Android 14, and keep mInitialEosBuffer only as the
+marker that the change has not come yet. A drain before it already
+waits for the queue to stream.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ v4l2/V4L2Decoder.cpp | 26 ++++++++++++++------------
+ 1 file changed, 14 insertions(+), 12 deletions(-)
+
+diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
+index c121e27..97d7de4 100644
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -260,23 +260,25 @@ bool V4L2Decoder::setupInitialOutput() {
+         return false;
+     }
+ 
+-    if (!startOutputQueue(1, V4L2_MEMORY_DMABUF)) {
+-        ALOGE("Failed to start initialy output queue");
+-        return false;
+-    }
+-
+     // mInitialEosBuffer also marks that the first resolution change has not
+-    // come yet (pumpDecodeRequest()), so it is allocated for MM21 too; the
+-    // driver's own buffers take its place on the queue.
++    // come yet (pumpDecodeRequest()), so it is allocated for MM21 too. The
++    // capture queue stays off until that change: MediaTek's decoder decodes
++    // the first frames into whatever capture buffers are queued, and the
++    // minimal ones are too small to map, so the key frame was lost and no
++    // frame ever came out (onyx, test 365). A drain before the change waits
++    // for the queue (pumpDecodeRequest()).
+     if (mDetileMM21) {
++        constexpr uint32_t kMarkerSize = 64;
+         mInitialEosBuffer =
+-                new GraphicBuffer(mCodedSize.getWidth(), mCodedSize.getHeight(),
++                new GraphicBuffer(kMarkerSize, kMarkerSize,
+                                   static_cast<PixelFormat>(HalPixelFormat::YCBCR_420_888),
+                                   GraphicBuffer::USAGE_HW_VIDEO_ENCODER, "V4L2DecodeComponent");
+-        if (mInitialEosBuffer->initCheck() != NO_ERROR) {
+-            return false;
+-        }
+-        return queueFreeMM21Buffers();
++        return mInitialEosBuffer->initCheck() == NO_ERROR;
++    }
++
++    if (!startOutputQueue(1, V4L2_MEMORY_DMABUF)) {
++        ALOGE("Failed to start initialy output queue");
++        return false;
+     }
+ 
+     std::optional<V4L2WritableBufferRef> eosBuffer = mOutputQueue->getFreeBuffer();
+-- 
+2.56.1
+

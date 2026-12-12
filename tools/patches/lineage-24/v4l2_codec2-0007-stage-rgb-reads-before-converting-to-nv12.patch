@@ -1,0 +1,64 @@
+Subject: [PATCH] FormatConverter: Stage RGB reads before converting to NV12
+
+Reading a mapped screen frame repeatedly during RGB to NV12 conversion
+can stall Codec2. On onyx, copying the visible RGB rows into CPU-cached
+memory first cuts the conversion time and keeps the encoder supplied.
+Reuse the staging allocation and keep the existing color conversion.
+
+
+---
+diff --git a/common/FormatConverter.cpp b/common/FormatConverter.cpp
+--- a/common/FormatConverter.cpp
++++ b/common/FormatConverter.cpp
+@@ -11,6 +11,8 @@
+ #include <inttypes.h>
+ 
++#include <limits>
+ #include <memory>
++#include <new>
+ #include <string>
+ 
+ #include <C2AllocatorGralloc.h>
+@@ -300,8 +302,29 @@
+             // There is no libyuv function to convert ABGR to NV12. Therefore, we first convert to
+             // I420 on dst-Y plane and temporary U/V plane. Then we copy U and V pixels from
+             // temporary planes to dst-UV interleavedly.
++            // Read the graphics buffer once into CPU-cached memory. Converting
++            // from a write-combined mapping is costly on devices such as onyx.
++            constexpr int kBytesPerPixel = 4;
++            if (mVisibleSize.width <= 0 || mVisibleSize.height <= 0 ||
++                mVisibleSize.width > std::numeric_limits<int>::max() / kBytesPerPixel) {
++                return C2_BAD_VALUE;
++            }
++            const int cachedStride = mVisibleSize.width * kBytesPerPixel;
++            if (srcStrideRGB < cachedStride ||
++                static_cast<size_t>(mVisibleSize.height) >
++                        std::numeric_limits<size_t>::max() / cachedStride) {
++                return C2_BAD_VALUE;
++            }
++            if (!mCachedRgb) {
++                const size_t size = static_cast<size_t>(cachedStride) * mVisibleSize.height;
++                mCachedRgb.reset(new (std::nothrow) uint8_t[size]);
++                if (!mCachedRgb) return C2_NO_MEMORY;
++            }
++            libyuv::CopyPlane(srcRGB, srcStrideRGB, mCachedRgb.get(), cachedStride,
++                              cachedStride, mVisibleSize.height);
++
+             const int tempStride = mVisibleSize.width / 2;
+-            libyuv::ABGRToI420(srcRGB, srcStrideRGB, dstY, dstStrideY, mTempPlaneU.get(),
++            libyuv::ABGRToI420(mCachedRgb.get(), cachedStride, dstY, dstStrideY, mTempPlaneU.get(),
+                                tempStride, mTempPlaneV.get(), tempStride, mVisibleSize.width,
+                                mVisibleSize.height);
+             libyuv::MergeUVPlane(mTempPlaneU.get(), tempStride, mTempPlaneV.get(), tempStride,
+diff --git a/common/include/v4l2_codec2/common/FormatConverter.h b/common/include/v4l2_codec2/common/FormatConverter.h
+--- a/common/include/v4l2_codec2/common/FormatConverter.h
++++ b/common/include/v4l2_codec2/common/FormatConverter.h
+@@ -105,6 +105,8 @@
+     // allocated on initialize().
+     std::unique_ptr<uint8_t[]> mTempPlaneU;
+     std::unique_ptr<uint8_t[]> mTempPlaneV;
++    // Allocated on the first ABGR conversion and reused for subsequent frames.
++    std::unique_ptr<uint8_t[]> mCachedRgb;
+ 
+     // The output pixel format.
+     VideoPixelFormat mOutFormat = VideoPixelFormat::UNKNOWN;

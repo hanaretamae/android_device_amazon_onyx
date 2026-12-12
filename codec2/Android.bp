@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// onyx (LineageOS 24): the stock vendor's video configuration on 6.18, in the
+// vendor addon (onyx-vendor-addon, ../Android.bp). vpud.rc replaces
+// /vendor/etc/init/vpud.rc (the stock vpud with ../vcu-ion-shim);
+// media_codecs_mediatek_video.xml replaces the stock list without the OMX.MTK
+// video codecs. media_codecs_c2.xml goes to the product partition
+// (../lineage_onyx_g3.mk).
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+prebuilt_etc {
+    name: "vpud.rc.onyx",
+    src: "vpud.rc",
+    filename: "vpud.rc",
+    sub_dir: "init",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "media_codecs_mediatek_video.xml.onyx",
+    src: "media_codecs_mediatek_video.xml",
+    filename: "media_codecs_mediatek_video.xml",
+    vendor: true,
+}

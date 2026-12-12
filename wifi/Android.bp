@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// onyx (LineageOS 24): libonyx_hidl_shim for the stock vendor wpa_supplicant,
+// as in the LineageOS 20 tree (device/amazon/onyx/hidl-shim). The supplicant
+// needs android.hardware.wifi.supplicant@1.2.so, which only the stock system
+// had (VNDK 28); the copy from AOSP's VNDK v29 snapshot
+// (prebuilt/, the same file as device/amazon/onyx/hidl-shim/prebuilt) needs
+// this library for two
+// functions the VNDK 28 libhidl lacks. Without them the supplicant exits at
+// once (status 1, test 342). Both go to /vendor/lib in the vendor addon
+// (../addon/vendor-addon.txt), which the vendor linker namespace
+// searches: this library as a module (onyx-vendor-addon, ../Android.bp), the
+// supplicant library from the source tree, since a module installing it would
+// clash with the vendor variant of AOSP's HIDL library of the same name.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_shared {
+    name: "libonyx_hidl_shim",
+    vendor: true,
+    compile_multilib: "32",
+    srcs: [
+        "onyx_hidl_shim.cpp",
+        "onyx_libcxx_compat.cpp",
+    ],
+    // gBnConstructorMap and the other Android 9 objects come from the stock
+    // VNDK 28 libhidltransport at run time; the Android 17 libhidlbase that
+    // the build links against does not export them.
+    allow_undefined_symbols: true,
+    shared_libs: [
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+}

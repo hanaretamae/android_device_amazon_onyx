@@ -1,0 +1,10 @@
+# onyx (6.18 vendor image): the stock vpud, which serves as the firmware of
+# the mainline VCU driver, with ION on the VCU (../vcu-ion-shim): the V4L2
+# Codec2 HAL's encoder and decoder lend vpud their buffers as dma-bufs.
+# Replaces /vendor/etc/init/vpud.rc (the same as the LineageOS 20 handover's,
+# tools/make-onyx-conn-overlay.py).
+service vpud /vendor/bin/vpud -f
+    class main
+    user media
+    group system media drmrpc
+    setenv LD_PRELOAD /vendor/lib/libvcu_ion_shim.so

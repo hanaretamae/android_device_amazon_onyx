@@ -1,0 +1,16 @@
+diff --git a/private/property_contexts b/private/property_contexts
+index 38f3fea..a318f62 100644
+--- a/private/property_contexts
++++ b/private/property_contexts
+@@ -520,7 +520,10 @@ ro.audio.ihaladaptervendorextension_enabled u:object_r:system_audio_config_prop:
+ ro.audio.ihaladaptervendorextension_libname u:object_r:system_audio_config_prop:s0 exact string
+ 
+ # Integer property used to change the default period size for USB audio
+-ro.audio.usb.period_us u:object_r:audio_config_prop:s0 exact int
++# onyx: the stock Fire OS vendor (sepolicy 28.0) labels ro.audio.usb.period_us
++# itself (exported_default_prop). init refuses a second exact match for one
++# name (libpropertyinfoserializer/trie_builder.cpp) and stops in second stage
++# ("Failed to initialize property area"), so leave it to the vendor.
+ 
+ persist.config.calibration_fac u:object_r:camera_calibration_prop:s0 exact string
+ 

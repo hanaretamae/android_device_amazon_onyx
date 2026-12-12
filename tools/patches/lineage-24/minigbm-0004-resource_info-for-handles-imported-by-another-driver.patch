@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 19:59:48 +0900
+Subject: [PATCH 4/4] minigbm: resource_info() for handles imported by another
+ driver instance
+
+Since the stable-C mapper moved into a vendor APEX (ADR 0006), Mesa reads
+buffers through the gralloc0 module, whose driver instance never registered
+the handle, and SurfaceFlinger aborted in RenderEngine (test 399). Return the
+layout the allocator stored in the handle instead.
+---
+ cros_gralloc/cros_gralloc_driver.cc | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index b8b3a79..0834b0d 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -616,8 +616,18 @@ int32_t cros_gralloc_driver::resource_info(buffer_handle_t handle, uint32_t stri
+ 
+ 	auto buffer = get_buffer(hnd);
+ 	if (!buffer) {
+-		ALOGE("Invalid reference (resource_info() called on unregistered handle).");
+-		return -EINVAL;
++		/*
++		 * The handle was imported by another driver instance: on onyx the stable-C
++		 * mapper lives in a vendor APEX while Mesa reads buffers through the gralloc0
++		 * module. Report the layout the allocator recorded in the handle, which is
++		 * what drv_resource_info() returns for backends without a resource_info hook.
++		 */
++		for (uint32_t plane = 0; plane < DRV_MAX_PLANES; plane++) {
++			strides[plane] = plane < hnd->num_planes ? hnd->strides[plane] : 0;
++			offsets[plane] = plane < hnd->num_planes ? hnd->offsets[plane] : 0;
++		}
++		*format_modifier = hnd->format_modifier;
++		return 0;
+ 	}
+ 
+ 	return buffer->resource_info(strides, offsets, format_modifier);
+-- 
+2.56.1
+

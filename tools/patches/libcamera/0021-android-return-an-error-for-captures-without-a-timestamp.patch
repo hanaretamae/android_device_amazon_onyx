@@ -1,0 +1,44 @@
+Subject: [PATCH] android: Return an error for captures without a timestamp
+
+The simple pipeline can complete a request while stopping without a
+sensor timestamp. CameraService cannot retire that request after a
+shutter notification with timestamp zero, even when it has received
+the metadata and all buffers. Fail the request before sending shutter
+and return its buffers using the existing request error path.
+
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -1238,14 +1238,18 @@ void CameraDevice::requestComplete(Request *request)
+ 		buffer.status = Camera3RequestDescriptor::Status::Success;
+ 	}
+ 
++	const int64_t sensorTimestamp =
++		request->metadata().get(controls::SensorTimestamp).value_or(0);
++
+ 	/*
+-	 * If the Request has failed, abort the request by notifying the error
+-	 * and complete the request with all buffers in error state.
++	 * A request without a sensor timestamp cannot produce a shutter
++	 * notification. Return its buffers in error state as for a failed request.
+ 	 */
+-	if (request->status() != Request::RequestComplete) {
++	if (request->status() != Request::RequestComplete || sensorTimestamp <= 0) {
+ 		LOG(HAL, Error) << "Request " << request->cookie()
+ 				<< " not successfully completed: "
+-				<< request->status();
++				<< request->status() << ", sensor timestamp "
++				<< sensorTimestamp;
+ 
+ 		abortRequest(descriptor);
+ 		completeDescriptor(descriptor);
+@@ -1258,9 +1262,6 @@ void CameraDevice::requestComplete(Request *request)
+ 	 * \todo The shutter event notification should be sent to the framework
+ 	 * as soon as possible, earlier than request completion time.
+ 	 */
+-	uint64_t sensorTimestamp = static_cast<uint64_t>(request->metadata()
+-								 .get(controls::SensorTimestamp)
+-								 .value_or(0));
+ 	notifyShutter(descriptor->frameNumber_, sensorTimestamp);
+ 
+ 	LOG(HAL, Debug) << "Request " << request->cookie() << " completed with "

@@ -1,0 +1,74 @@
+From 8e826b1746cd0dde1ee1483f029336d2a10122d1 Mon Sep 17 00:00:00 2001
+From: onyx <onyx@localhost>
+Date: Sun, 6 Dec 2026 07:57:02 +0900
+Subject: [PATCH] releasetools: no recovery patch for a vendor image the build
+ does not make
+
+Change-Id: I845c30e624a7597188306475aa2d5462760c84c9
+---
+ core/Makefile                             |  3 +++
+ tools/releasetools/make_recovery_patch.py |  7 +++++++
+ tools/releasetools/non_ab_ota.py          | 11 +++++++++--
+ 3 files changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/core/Makefile b/core/Makefile
+index 65c45cb..bf95a62 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -6182,6 +6182,9 @@ endif
+ ifeq ($(BOARD_USES_FULL_RECOVERY_IMAGE),true)
+ 	$(hide) echo "full_recovery_image=true" >> $@
+ endif
++ifdef BUILDING_VENDOR_IMAGE
++	$(hide) echo "board_builds_vendorimage=true" >> $@
++endif
+ ifdef BOARD_USES_VENDORIMAGE
+ 	$(hide) echo "board_uses_vendorimage=true" >> $@
+ endif
+diff --git a/tools/releasetools/make_recovery_patch.py b/tools/releasetools/make_recovery_patch.py
+index 1497d69..8d86102 100644
+--- a/tools/releasetools/make_recovery_patch.py
++++ b/tools/releasetools/make_recovery_patch.py
+@@ -49,6 +49,13 @@ def main(argv):
+ 
+   board_uses_vendorimage = OPTIONS.info_dict.get(
+       "board_uses_vendorimage") == "true"
++  board_builds_vendorimage = OPTIONS.info_dict.get(
++      "board_builds_vendorimage") == "true"
++
++  # A prebuilt or stock vendor image cannot take the recovery patch; the
++  # device's releasetools extension updates recovery instead.
++  if board_uses_vendorimage and not board_builds_vendorimage:
++    sys.exit(0)
+ 
+   if board_uses_vendorimage:
+     target_files_dir = "VENDOR"
+diff --git a/tools/releasetools/non_ab_ota.py b/tools/releasetools/non_ab_ota.py
+index 2d1075e..7063cd6 100644
+--- a/tools/releasetools/non_ab_ota.py
++++ b/tools/releasetools/non_ab_ota.py
+@@ -709,12 +709,19 @@ def _WriteRecoveryImageToBoot(script, output_zip):
+ 
+ def HasRecoveryPatch(target_files_zip, info_dict):
+   board_uses_vendorimage = info_dict.get("board_uses_vendorimage") == "true"
++  board_builds_vendorimage = info_dict.get("board_builds_vendorimage") == "true"
++  target_files_dir = None
+ 
+-  if board_uses_vendorimage:
++  if board_builds_vendorimage:
+     target_files_dir = "VENDOR"
+-  else:
++  elif not board_uses_vendorimage:
+     target_files_dir = "SYSTEM/vendor"
+ 
++  # A prebuilt or stock vendor image has no recovery patch from this build;
++  # the device's releasetools extension updates recovery instead.
++  if target_files_dir is None:
++    return True
++
+   patch = "%s/recovery-from-boot.p" % target_files_dir
+   img = "%s/etc/recovery.img" % target_files_dir
+ 
+-- 
+2.56.1
+

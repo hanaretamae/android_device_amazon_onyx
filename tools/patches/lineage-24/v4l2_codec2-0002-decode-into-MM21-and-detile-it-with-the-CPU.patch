@@ -1,0 +1,500 @@
+From e5170c775056f7170f4945b1bff08b83b93e23af Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 21:41:42 +0900
+Subject: [PATCH] V4L2Decoder: Decode into MM21 and detile it with the CPU
+
+MediaTek decoders driven by the mainline mediatek vcodec driver (here
+MT8365/MT8168 through its VCU firmware) write only MM21: 16x32 luma and
+16x16 interleaved chroma tiles, which is not a flexible 420 format and
+cannot be displayed. When the driver offers no flexible format but MM21,
+decode into the driver's own (MMAP, cached) buffers and copy each frame,
+detiled strip by strip, into a block from the pool. Each buffer goes back
+to the driver right after it is detiled. The initial EOS buffer is still
+allocated, as the marker of "no resolution change yet", but the driver's
+buffers take its place on the queue.
+
+Also notify released input buffers every half frame at 60 fps: with the
+H.264 output delay the interval was 133 ms and MediaCodec ran out of input
+buffers in between (1080p60 played at 30 fps on MT8168).
+
+The LineageOS 20 patches 0001, 0003, 0004, 0005 and 0006, ported to the
+reorganised tree (v4l2/V4L2Decoder.cpp, its initial EOS buffer).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ components/VideoFrame.cpp                     |   4 +
+ .../v4l2_codec2/components/VideoFrame.h       |   3 +
+ v4l2/V4L2ComponentFactory.cpp                 |  24 +-
+ v4l2/V4L2Decoder.cpp                          | 215 +++++++++++++++++-
+ v4l2/V4L2Device.cpp                           |   7 +
+ v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h   |  18 ++
+ 6 files changed, 254 insertions(+), 17 deletions(-)
+
+diff --git a/components/VideoFrame.cpp b/components/VideoFrame.cpp
+index b7481ad..d72389a 100644
+--- a/components/VideoFrame.cpp
++++ b/components/VideoFrame.cpp
+@@ -54,4 +54,8 @@ C2ConstGraphicBlock VideoFrame::getGraphicBlock() {
+     return mGraphicBlock->share(C2Rect(mVisibleRect.width(), mVisibleRect.height()), C2Fence());
+ }
+ 
++C2GraphicView VideoFrame::mapWritable() {
++    return mGraphicBlock->map().get();
++}
++
+ }  // namespace android
+diff --git a/components/include/v4l2_codec2/components/VideoFrame.h b/components/include/v4l2_codec2/components/VideoFrame.h
+index b5d7b99..c3f300f 100644
+--- a/components/include/v4l2_codec2/components/VideoFrame.h
++++ b/components/include/v4l2_codec2/components/VideoFrame.h
+@@ -35,6 +35,9 @@ public:
+     // Get the read-only C2GraphicBlock, should be called after calling setVisibleRect().
+     C2ConstGraphicBlock getGraphicBlock();
+ 
++    // Map the whole buffer to write it with the CPU.
++    C2GraphicView mapWritable();
++
+ private:
+     VideoFrame(std::shared_ptr<C2GraphicBlock> block, std::vector<int> fds);
+ 
+diff --git a/v4l2/V4L2ComponentFactory.cpp b/v4l2/V4L2ComponentFactory.cpp
+index 4493a22..6a67791 100644
+--- a/v4l2/V4L2ComponentFactory.cpp
++++ b/v4l2/V4L2ComponentFactory.cpp
+@@ -42,21 +42,17 @@ V4L2ComponentFactory::V4L2ComponentFactory(const std::string& componentName, boo
+                                            std::shared_ptr<C2ReflectorHelper> reflector)
+       : mComponentName(componentName), mIsEncoder(isEncoder), mReflector(std::move(reflector)) {
+     using namespace ::android::hardware::media::c2::V1_0;
+-    // To minimize IPC, we generally want the codec2 framework to release and
+-    // recycle input buffers when the corresponding work item is done. However,
+-    // sometimes it is necessary to provide more input to unblock a decoder.
+-    //
+-    // Optimally we would configure this on a per-context basis. However, the
+-    // InputBufferManager is a process-wide singleton, so we need to configure it
+-    // pessimistically. Basing the interval on frame timing can be suboptimal if
+-    // the decoded output isn't being displayed, but that's not a primary use case
+-    // and few videos will actually rely on this behavior.
++    // The codec2 framework gets an input buffer back with the
++    // InputBufferManager's notifications, which go out at most once per
++    // interval: V4L2DecodeComponent releases an input as soon as the driver
++    // has consumed it, before its work is done. With an interval of 16 frames
++    // (H.264's output delay) at 60 fps / 2 = 133 ms, MediaCodec ran out of
++    // input buffers between notifications: on onyx (MT8168) about 4 inputs
++    // went through per 133 ms, 1080p60 played at 30 fps and the decoder stood
++    // idle in between. Notify every half frame at 60 fps instead, at most 120
++    // small IPCs a second.
+     constexpr nsecs_t kMinFrameIntervalNs = 1000000000ull / 60;
+-    uint32_t delayCount = 0;
+-    for (auto c : kAllCodecs) {
+-        delayCount = std::max(delayCount, DecodeInterface::getOutputDelay(c));
+-    }
+-    utils::InputBufferManager::setNotificationInterval(delayCount * kMinFrameIntervalNs / 2);
++    utils::InputBufferManager::setNotificationInterval(kMinFrameIntervalNs / 2);
+ }
+ 
+ c2_status_t V4L2ComponentFactory::createComponent(c2_node_id_t id,
+diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
+index 52b63b1..c121e27 100644
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -9,6 +9,7 @@
+ #include <v4l2_codec2/v4l2/V4L2Decoder.h>
+ 
+ #include <stdint.h>
++#include <string.h>
+ 
+ #include <algorithm>
+ #include <vector>
+@@ -31,6 +32,35 @@ namespace {
+ // Extra buffers for transmitting in the whole video pipeline.
+ constexpr size_t kNumExtraOutputBuffers = 4;
+ 
++// MM21 (MediaTek's decoders): planes of 16-byte wide tiles, 32 rows high for
++// luma and 16 for the interleaved chroma, each tile contiguous and the tiles
++// in raster order. Detiles |height| rows (|width| bytes each) of the plane
++// strip by strip: the tiles of a strip are read whole, in the order the
++// decoder wrote them, into the cached |strip|, and |copyRow(y, row)| then
++// takes each row of it. Reading a row across the tiles instead takes 16 bytes
++// from every tile, 512 or 256 bytes apart, which land in few L1 cache sets:
++// that was 4 times slower on onyx's Cortex-A53 (tools/onyx-detile-bench). The
++// rows go out whole, which suits the write-combined gralloc buffers.
++template <typename CopyRow>
++void detilePlane(const uint8_t* src, size_t stride, size_t tileHeight, size_t width,
++                 size_t height, std::vector<uint8_t>* strip, CopyRow copyRow) {
++    constexpr size_t kTileWidth = 16;
++    strip->resize(width * tileHeight);
++    for (size_t y0 = 0; y0 < height; y0 += tileHeight) {
++        const uint8_t* tile = src + y0 * stride;
++        for (size_t x = 0; x < width; x += kTileWidth, tile += kTileWidth * tileHeight) {
++            uint8_t* s = strip->data() + x;
++            for (size_t r = 0; r < tileHeight; r++, s += width) {
++                memcpy(s, tile + r * kTileWidth, kTileWidth);
++            }
++        }
++        const size_t rows = std::min(tileHeight, height - y0);
++        for (size_t r = 0; r < rows; r++) {
++            copyRow(y0 + r, strip->data() + r * width);
++        }
++    }
++}
++
+ bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
+     C2ReadView view = input.map().get();
+     const uint8_t* pos = view.data();
+@@ -235,6 +265,20 @@ bool V4L2Decoder::setupInitialOutput() {
+         return false;
+     }
+ 
++    // mInitialEosBuffer also marks that the first resolution change has not
++    // come yet (pumpDecodeRequest()), so it is allocated for MM21 too; the
++    // driver's own buffers take its place on the queue.
++    if (mDetileMM21) {
++        mInitialEosBuffer =
++                new GraphicBuffer(mCodedSize.getWidth(), mCodedSize.getHeight(),
++                                  static_cast<PixelFormat>(HalPixelFormat::YCBCR_420_888),
++                                  GraphicBuffer::USAGE_HW_VIDEO_ENCODER, "V4L2DecodeComponent");
++        if (mInitialEosBuffer->initCheck() != NO_ERROR) {
++            return false;
++        }
++        return queueFreeMM21Buffers();
++    }
++
+     std::optional<V4L2WritableBufferRef> eosBuffer = mOutputQueue->getFreeBuffer();
+     if (!eosBuffer) {
+         ALOGE("Failed to acquire initial EOS buffer");
+@@ -266,8 +310,10 @@ bool V4L2Decoder::setupInitialOutput() {
+ bool V4L2Decoder::setupMinimalOutputFormat() {
+     ui::Size minResolution, maxResolution;
+ 
+-    for (const uint32_t& pixfmt :
+-         mDevice->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)) {
++    const std::vector<uint32_t> pixfmts =
++            mDevice->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++    mDetileMM21 = false;
++    for (const uint32_t& pixfmt : pixfmts) {
+         if (std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(), pixfmt) ==
+             kSupportedOutputFourccs.end()) {
+             ALOGD("Pixel format %s is not supported, skipping...", fourccToString(pixfmt).c_str());
+@@ -284,6 +330,20 @@ bool V4L2Decoder::setupMinimalOutputFormat() {
+         }
+     }
+ 
++    if (std::find(pixfmts.begin(), pixfmts.end(), Fourcc::MM21) != pixfmts.end()) {
++        mDevice->getSupportedResolution(Fourcc::MM21, &minResolution, &maxResolution);
++        if (minResolution.isEmpty()) {
++            minResolution.set(128, 128);
++        }
++        const std::optional<struct v4l2_format> format =
++                mOutputQueue->setFormat(Fourcc::MM21, minResolution, 0);
++        if (format && format->fmt.pix_mp.num_planes == 2) {
++            ALOGI("Using MM21, detiled by the CPU.");
++            mDetileMM21 = true;
++            return true;
++        }
++    }
++
+     ALOGE("Failed to find supported pixel format");
+     return false;
+ }
+@@ -299,6 +359,8 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
+     }
+     *numOutputBuffers = std::max(*numOutputBuffers, minOutputBuffersCount);
+ 
++    mDecodedMM21.clear();
++    mFramesForMM21.clear();
+     if (mOutputQueue->isStreaming()) {
+         mOutputQueue->streamoff();
+     }
+@@ -316,6 +378,11 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
+         return false;
+     }
+     mCodedSize.set(adjustedFormat->fmt.pix_mp.width, adjustedFormat->fmt.pix_mp.height);
++    if (mDetileMM21) {
++        mMM21Stride[0] = adjustedFormat->fmt.pix_mp.plane_fmt[0].bytesperline;
++        mMM21Stride[1] = adjustedFormat->fmt.pix_mp.plane_fmt[1].bytesperline;
++        memory = V4L2_MEMORY_MMAP;
++    }
+     mVisibleRect = getVisibleRect(mCodedSize);
+ 
+     ALOGI("Need %zu output buffers. coded size: %s, visible rect: %s", *numOutputBuffers,
+@@ -557,6 +624,7 @@ void V4L2Decoder::flush() {
+     // Streamoff both V4L2 queues to drop input and output buffers.
+     const bool isOutputStreaming = mOutputQueue->isStreaming();
+     mDevice->stopPolling();
++    mDecodedMM21.clear();
+     mOutputQueue->streamoff();
+ 
+     // Extract currently enqueued output picture buffers to be queued later first.
+@@ -580,6 +648,10 @@ void V4L2Decoder::flush() {
+     mInputQueue->streamon();
+     if (isOutputStreaming) {
+         mOutputQueue->streamon();
++        if (mDetileMM21 && !queueFreeMM21Buffers()) {
++            onError();
++            return;
++        }
+     }
+ 
+     // If there is no free buffer at mOutputQueue, tryFetchVideoFrame() should be triggerred after
+@@ -662,6 +734,13 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
+         ALOGV("DQBUF from output queue, bufferId=%zu, bitstreamId=%d, bytesused=%zu, isLast=%d",
+               bufferId, bitstreamId, bytesUsed, isLast);
+ 
++        if (mDetileMM21) {
++            // Detiled into a block from the pool when one is at hand, in
++            // order; the buffer goes back to the driver right after.
++            mDecodedMM21.push_back(std::move(dequeuedBuffer));
++            continue;
++        }
++
+         // Get the corresponding VideoFrame of the dequeued buffer.
+         auto it = mFrameAtDevice.find(bufferId);
+         if (it == mFrameAtDevice.end() && isLast) continue;
+@@ -699,6 +778,11 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
+         }
+     }
+ 
++    if (mDetileMM21 && !outputDecodedMM21()) {
++        onError();
++        return;
++    }
++
+     // Handle resolution change event.
+     if (event && dequeueResolutionChangeEvent()) {
+         if (!changeResolution()) {
+@@ -748,6 +832,9 @@ bool V4L2Decoder::changeResolution() {
+         ALOGE("Failed to start output queue during DRC.");
+         return false;
+     }
++    if (mDetileMM21 && !queueFreeMM21Buffers()) {
++        return false;
++    }
+ 
+     // If drain request is pending then it means that previous call to pumpDecodeRequest
+     // stalled the request, bacause there was no way of notifing the component that
+@@ -781,6 +868,7 @@ bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t request
+         if (std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(),
+                       requestedpixfmt) != kSupportedOutputFourccs.end()) {
+             if (mOutputQueue->setFormat(requestedpixfmt, size, 0) != std::nullopt) {
++                mDetileMM21 = false;
+                 return true;
+             }
+         }
+@@ -797,6 +885,19 @@ bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t request
+         }
+ 
+         if (mOutputQueue->setFormat(pixfmt, size, 0) != std::nullopt) {
++            mDetileMM21 = false;
++            return true;
++        }
++    }
++
++    const std::vector<uint32_t> pixfmts =
++            mDevice->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++    if (std::find(pixfmts.begin(), pixfmts.end(), Fourcc::MM21) != pixfmts.end()) {
++        const std::optional<struct v4l2_format> format =
++                mOutputQueue->setFormat(Fourcc::MM21, size, 0);
++        if (format && format->fmt.pix_mp.num_planes == 2) {
++            ALOGI("Using MM21, detiled by the CPU.");
++            mDetileMM21 = true;
+             return true;
+         }
+     }
+@@ -805,6 +906,103 @@ bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t request
+     return false;
+ }
+ 
++bool V4L2Decoder::detileMM21(const V4L2ReadableBuffer& buffer, VideoFrame* frame) {
++    ATRACE_CALL();
++    const uint8_t* srcY = static_cast<const uint8_t*>(buffer.getPlaneMapping(0));
++    const uint8_t* srcUV = static_cast<const uint8_t*>(buffer.getPlaneMapping(1));
++    if (!srcY || !srcUV) {
++        ALOGE("Cannot map the MM21 buffer.");
++        return false;
++    }
++    C2GraphicView view = frame->mapWritable();
++    if (view.error() != C2_OK) {
++        ALOGE("Cannot map the output block: %d", view.error());
++        return false;
++    }
++    const C2PlanarLayout& layout = view.layout();
++    if (layout.type != C2PlanarLayout::TYPE_YUV || layout.numPlanes != 3 ||
++        layout.planes[C2PlanarLayout::PLANE_Y].colInc != 1) {
++        ALOGE("Unexpected output layout (type %d, %u planes).", layout.type, layout.numPlanes);
++        return false;
++    }
++    // Whole tiles only: the coded size is a multiple of them.
++    const size_t width = std::min<size_t>(mCodedSize.width, view.width()) & ~size_t(15);
++    const size_t height = std::min<size_t>(mCodedSize.height, view.height()) & ~size_t(1);
++
++    const C2PlaneInfo& planeY = layout.planes[C2PlanarLayout::PLANE_Y];
++    uint8_t* dstY = view.data()[C2PlanarLayout::PLANE_Y];
++    detilePlane(srcY, mMM21Stride[0], 32, width, height, &mDetileStrip,
++                [&](size_t y, const uint8_t* row) {
++                    memcpy(dstY + y * planeY.rowInc, row, width);
++                });
++
++    const C2PlaneInfo& planeU = layout.planes[C2PlanarLayout::PLANE_U];
++    const C2PlaneInfo& planeV = layout.planes[C2PlanarLayout::PLANE_V];
++    uint8_t* dstU = view.data()[C2PlanarLayout::PLANE_U];
++    uint8_t* dstV = view.data()[C2PlanarLayout::PLANE_V];
++    const bool nv12 = planeU.colInc == 2 && planeV.colInc == 2 && dstV == dstU + 1;
++    detilePlane(srcUV, mMM21Stride[1], 16, width, height / 2, &mDetileStrip,
++                [&](size_t y, const uint8_t* row) {
++                    if (nv12) {
++                        memcpy(dstU + y * planeU.rowInc, row, width);
++                        return;
++                    }
++                    uint8_t* u = dstU + y * planeU.rowInc;
++                    uint8_t* v = dstV + y * planeV.rowInc;
++                    for (size_t x = 0; x < width / 2;
++                         x++, u += planeU.colInc, v += planeV.colInc) {
++                        *u = row[2 * x];
++                        *v = row[2 * x + 1];
++                    }
++                });
++    return true;
++}
++
++bool V4L2Decoder::queueFreeMM21Buffers() {
++    while (auto buffer = mOutputQueue->getFreeBuffer()) {
++        if (!std::move(*buffer).queueMMap()) {
++            ALOGE("%s(): Failed to QBUF to output queue.", __func__);
++            return false;
++        }
++    }
++    return true;
++}
++
++bool V4L2Decoder::outputDecodedMM21() {
++    while (!mDecodedMM21.empty()) {
++        V4L2ReadableBufferRef& buffer = mDecodedMM21.front();
++        const size_t bytesUsed = buffer->getPlaneBytesUsed(0);
++        if (bytesUsed > 0 && mFramesForMM21.empty()) {
++            if (mVideoFramePool) tryFetchVideoFrame();
++            return true;
++        }
++        const size_t bufferId = buffer->bufferId();
++        const int32_t bitstreamId = static_cast<int32_t>(buffer->getTimeStamp().tv_sec);
++        const bool isLast = buffer->isLast();
++        if (bytesUsed > 0) {
++            std::unique_ptr<VideoFrame> frame = std::move(mFramesForMM21.front());
++            mFramesForMM21.pop_front();
++            if (!detileMM21(*buffer, frame.get())) return false;
++            frame->setBitstreamId(bitstreamId);
++            frame->setVisibleRect(mVisibleRect);
++            mOutputCb.Run(std::move(frame));
++        }
++        mDecodedMM21.pop_front();
++        auto outputBuffer = mOutputQueue->getFreeBuffer(bufferId);
++        if (!outputBuffer || !std::move(*outputBuffer).queueMMap()) {
++            ALOGE("%s(): Failed to QBUF buffer %zu to output queue.", __func__, bufferId);
++            return false;
++        }
++        if (mDrainCb && isLast) {
++            ALOGV("All buffers are drained.");
++            sendV4L2DecoderCmd(true);
++            std::move(mDrainCb).Run(VideoDecoder::DecodeStatus::kOk);
++            setState(State::Idle);
++        }
++    }
++    return true;
++}
++
+ void V4L2Decoder::tryFetchVideoFrame() {
+     ATRACE_CALL();
+     ALOGV("%s()", __func__);
+@@ -816,7 +1014,8 @@ void V4L2Decoder::tryFetchVideoFrame() {
+         return;
+     }
+ 
+-    if (mOutputQueue->freeBuffersCount() == 0) {
++    if (mDetileMM21 ? mFramesForMM21.size() > mDecodedMM21.size()
++                    : mOutputQueue->freeBuffersCount() == 0) {
+         ALOGV("No free V4L2 output buffers, ignore.");
+         return;
+     }
+@@ -859,6 +1058,16 @@ void V4L2Decoder::onVideoFrameReady(
+     uint32_t blockId;
+     std::tie(frame, blockId) = std::move(*frameWithBlockId);
+ 
++    if (mDetileMM21) {
++        mFramesForMM21.push_back(std::move(frame));
++        if (!outputDecodedMM21()) {
++            onError();
++            return;
++        }
++        tryFetchVideoFrame();
++        return;
++    }
++
+     std::optional<V4L2WritableBufferRef> outputBuffer;
+     // Find the V4L2 buffer that is associated with this block.
+     auto iter = mBlockIdToV4L2Id.find(blockId);
+diff --git a/v4l2/V4L2Device.cpp b/v4l2/V4L2Device.cpp
+index f8df182..3a0eb65 100644
+--- a/v4l2/V4L2Device.cpp
++++ b/v4l2/V4L2Device.cpp
+@@ -810,6 +810,13 @@ size_t V4L2Queue::allocateBuffers(size_t count, enum v4l2_memory memory) {
+     reqbufs.count = count;
+     reqbufs.type = mType;
+     reqbufs.memory = memory;
++    // The CPU reads MMAP capture buffers (V4L2Decoder detiles MM21 from
++    // them): ask for cached memory, which videobuf2 syncs at QBUF and DQBUF.
++    // Uncached, reading a 1080p frame takes longer than a frame lasts. A
++    // queue without cache hints ignores the flag.
++    if (memory == V4L2_MEMORY_MMAP && V4L2_TYPE_IS_CAPTURE(mType)) {
++        reqbufs.flags = V4L2_MEMORY_FLAG_NON_COHERENT;
++    }
+     ALOGVQ("Requesting %zu buffers.", count);
+ 
+     ret = mDevice->ioctl(VIDIOC_REQBUFS, &reqbufs);
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+index c825f74..2cef80e 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -8,9 +8,11 @@
+ #include <stdint.h>
+ 
+ #include <cstdint>
++#include <deque>
+ #include <memory>
+ #include <optional>
+ #include <utility>
++#include <vector>
+ 
+ #include <base/callback.h>
+ #include <base/memory/weak_ptr.h>
+@@ -89,6 +91,9 @@ private:
+     bool dequeueResolutionChangeEvent();
+     bool changeResolution();
+     bool setupOutputFormat(const ui::Size& size, const uint32_t requestedpixfmt);
++    bool detileMM21(const V4L2ReadableBuffer& buffer, VideoFrame* frame);
++    bool queueFreeMM21Buffers();
++    bool outputDecodedMM21();
+ 
+     void tryFetchVideoFrame();
+     void onVideoFrameReady(std::optional<VideoFramePool::FrameWithBlockId> frameWithBlockId);
+@@ -138,6 +143,19 @@ private:
+     ErrorCB mErrorCb;
+ 
+     ui::Size mCodedSize;
++
++    // The driver writes MediaTek's tiled MM21 only (16x32 luma, 16x16 chroma
++    // tiles), which is not a flexible 420 format: decode into the driver's
++    // (MMAP) buffers and detile them into the pool's (detileMM21()).
++    bool mDetileMM21 = false;
++    size_t mMM21Stride[2] = {0, 0};
++    // A strip of whole tiles for detileMM21(), kept between frames.
++    std::vector<uint8_t> mDetileStrip;
++    // MM21: the dequeued buffers wait in mDecodedMM21, in order, for blocks
++    // from the pool (mFramesForMM21). Each goes back to the driver as soon
++    // as it is detiled, so the driver never waits for the pool.
++    std::deque<V4L2ReadableBufferRef> mDecodedMM21;
++    std::deque<std::unique_ptr<VideoFrame>> mFramesForMM21;
+     Rect mVisibleRect;
+ 
+     // Currently enqueued frame at the deocder device, mapped using V4L2 buffer ID.
+-- 
+2.56.1
+

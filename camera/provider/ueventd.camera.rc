@@ -1,0 +1,9 @@
+
+# The camera provider on 6.18 (android.hardware.camera.provider-service.onyx.rc), which
+# runs as cameraserver: the media controller and the sub-devices of the
+# simple pipeline (SENINF, the sensors), and udmabuf, where the software ISP
+# allocates its output buffers. Installed in the 6.18 vendor image as
+# /vendor/etc/ueventd.rc, which Android 17's ueventd imports.
+/dev/media*               0660   system     camera
+/dev/v4l-subdev*          0660   system     camera
+/dev/udmabuf              0660   system     camera

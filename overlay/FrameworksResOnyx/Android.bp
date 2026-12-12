@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// framework-res values for onyx (navigation bar, headphone jack, automatic
+// brightness). res/values/config.xml links to the LineageOS 20 tree's static
+// overlay (device/amazon/onyx/overlay); copy the tree with rsync -aL.
+
+runtime_resource_overlay {
+    name: "FrameworksResOnyx",
+    product_specific: true,
+}

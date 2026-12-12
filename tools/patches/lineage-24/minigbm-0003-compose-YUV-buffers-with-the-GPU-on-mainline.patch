@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 23:46:17 +0900
+Subject: [PATCH 3/3] minigbm: compose YUV buffers with the GPU on mainline
+ mediatek-drm
+
+The OVL layers in use scan out RGB only; drop BO_USE_SCANOUT from YUV
+buffers instead of refusing them (LineageOS 20 minigbm-0004, ported).
+---
+ dumb_driver.c | 29 ++++++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/dumb_driver.c b/dumb_driver.c
+index 5b9414c..7d41794 100644
+--- a/dumb_driver.c
++++ b/dumb_driver.c
+@@ -89,6 +89,33 @@ static int mediatek_dumb_bo_create_with_modifiers(struct bo *bo, uint32_t width,
+ 	return -EINVAL;
+ }
+ 
++#ifndef DRV_MEDIATEK
++/*
++ * Mainline mediatek-drm scans out RGB only (no YUV on the OVL layers we
++ * use), so YUV buffers are composed by the GPU: drop BO_USE_SCANOUT from
++ * them instead of refusing the allocation. Android asks for video decoder
++ * buffers on a SurfaceView with GRALLOC_USAGE_HW_COMPOSER, which minigbm
++ * turns into BO_USE_SCANOUT.
++ */
++static void mediatek_resolve_format_and_use_flags(struct driver *drv, uint32_t format,
++						  uint64_t use_flags, uint32_t *out_format,
++						  uint64_t *out_use_flags)
++{
++	drv_resolve_format_and_use_flags_helper(drv, format, use_flags, out_format,
++						out_use_flags);
++	switch (*out_format) {
++	case DRM_FORMAT_NV12:
++	case DRM_FORMAT_NV21:
++	case DRM_FORMAT_YVU420:
++	case DRM_FORMAT_YVU420_ANDROID:
++		*out_use_flags &= ~BO_USE_SCANOUT;
++		break;
++	default:
++		break;
++	}
++}
++#endif
++
+ INIT_DUMB_DRIVER(evdi)
+ INIT_DUMB_DRIVER(komeda)
+ INIT_DUMB_DRIVER(marvell)
+@@ -114,6 +141,6 @@ const struct backend backend_mediatek = {
+ 	.bo_export = drv_prime_bo_export,
+ 	.bo_map = drv_dumb_bo_map,
+ 	.bo_unmap = drv_bo_munmap,
+-	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
++	.resolve_format_and_use_flags = mediatek_resolve_format_and_use_flags,
+ };
+ #endif

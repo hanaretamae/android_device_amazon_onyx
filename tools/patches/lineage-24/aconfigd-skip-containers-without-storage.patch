@@ -1,0 +1,42 @@
+aconfigd: apply staged overrides only to initialized containers.
+
+initialize_platform_storage() skips a container that has no
+/<container>/etc/aconfig storage files, but then applies staged overrides
+to all four platform containers. A vendor built for API 28 has no aconfig
+files, so platform init failed with "fail to get storage files for
+vendor", no flag storage was created, and every aconfig flag read in
+system_server returned null (AdvancedProtectionService: "Invalid feature
+flag", onyx test 332). Apply the overrides only to the containers that
+were initialized.
+
+diff --git a/aconfigd/src/aconfigd.rs b/aconfigd/src/aconfigd.rs
+index 66a4af8..cc48801 100644
+--- a/aconfigd/src/aconfigd.rs
++++ b/aconfigd/src/aconfigd.rs
+@@ -166,6 +166,9 @@ impl Aconfigd {
+     /// storage files and create new boot storage files for each platform
+     /// partitions
+     pub fn initialize_platform_storage(&mut self) -> Result<(), AconfigdError> {
++        // Containers without storage files (e.g. a vendor built before
++        // aconfig) are skipped below and have no staged overrides to apply.
++        let mut initialized = Vec::new();
+         for container in ["system", "system_ext", "product", "vendor"] {
+             debug!("start initialize {} flags", container);
+ 
+@@ -203,6 +206,7 @@ impl Aconfigd {
+                 &default_flag_val,
+                 &default_flag_info,
+             )?;
++            initialized.push(container);
+         }
+ 
+         self.storage_manager.write_persist_storage_records_to_file(
+@@ -221,7 +225,7 @@ impl Aconfigd {
+                 })?;
+         let fsync_required = (fsync_setting_prop == Some(String::from("on")));
+ 
+-        for container in ["system", "system_ext", "product", "vendor"] {
++        for container in initialized {
+             self.storage_manager.apply_all_staged_overrides(container, fsync_required)?;
+         }
+ 

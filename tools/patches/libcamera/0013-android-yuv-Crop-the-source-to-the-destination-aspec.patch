@@ -1,0 +1,84 @@
+From 6371938b4096637b12476ca993a75655023015e0 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 17:05:02 +0900
+Subject: [PATCH] android: yuv: Crop the source to the destination aspect ratio
+
+A stream derived from another one with a different aspect ratio (a 16:9
+video stream from the camera's 4:3 output) was scaled in both directions
+and looked squeezed. Scale the centred part of the source that has the
+destination's aspect ratio instead.
+---
+ src/android/yuv/post_processor_yuv.cpp | 39 +++++++++++++++++++-------
+ 1 file changed, 29 insertions(+), 10 deletions(-)
+
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index cbdf23a..0ed3568 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -74,22 +74,43 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 	const unsigned int dstStride[2] = { destination->stride(0),
+ 					    destination->stride(1) };
+ 
++	/*
++	 * Scale the centre of the source that has the destination's aspect
++	 * ratio, so that a 16:9 stream derived from a 4:3 one is cropped
++	 * rather than squeezed. Offsets and sizes stay even for the 4:2:0
++	 * chroma plane.
++	 */
++	unsigned int srcWidth = sourceSize_.width;
++	unsigned int srcHeight = sourceSize_.height;
++	if (static_cast<uint64_t>(srcWidth) * destinationSize_.height >
++	    static_cast<uint64_t>(destinationSize_.width) * srcHeight)
++		srcWidth = static_cast<uint64_t>(srcHeight) *
++			   destinationSize_.width / destinationSize_.height & ~1u;
++	else
++		srcHeight = static_cast<uint64_t>(srcWidth) *
++			    destinationSize_.height / destinationSize_.width & ~1u;
++	const unsigned int x0 = (sourceSize_.width - srcWidth) / 2 & ~1u;
++	const unsigned int y0 = (sourceSize_.height - srcHeight) / 2 & ~1u;
++	const uint8_t *srcY = sourceMapped.planes()[0].data() +
++			      y0 * sourceStride_[0] + x0;
++	const uint8_t *srcUV = sourceMapped.planes()[1].data() +
++			       y0 / 2 * sourceStride_[1] + x0;
++
+ #if LIBYUV_VERSION < 1770
+ 	/* No NV12Scale(): scale Y, and U and V split out of the UV plane. */
+-	const unsigned int sw = (sourceSize_.width + 1) / 2;
+-	const unsigned int sh = (sourceSize_.height + 1) / 2;
++	const unsigned int sw = (srcWidth + 1) / 2;
++	const unsigned int sh = (srcHeight + 1) / 2;
+ 	const unsigned int dw = (destinationSize_.width + 1) / 2;
+ 	const unsigned int dh = (destinationSize_.height + 1) / 2;
+ 	std::vector<uint8_t> tmp(2 * sw * sh + 2 * dw * dh);
+ 	uint8_t *su = tmp.data(), *sv = su + sw * sh;
+ 	uint8_t *du = sv + sw * sh, *dv = du + dw * dh;
+ 
+-	libyuv::ScalePlane(sourceMapped.planes()[0].data(), sourceStride_[0],
+-			   sourceSize_.width, sourceSize_.height,
++	libyuv::ScalePlane(srcY, sourceStride_[0], srcWidth, srcHeight,
+ 			   destination->plane(0).data(), dstStride[0],
+ 			   destinationSize_.width, destinationSize_.height,
+ 			   libyuv::FilterMode::kFilterBilinear);
+-	libyuv::SplitUVPlane(sourceMapped.planes()[1].data(), sourceStride_[1],
++	libyuv::SplitUVPlane(srcUV, sourceStride_[1],
+ 			     su, sw, sv, sw, sw, sh);
+ 	libyuv::ScalePlane(su, sw, sw, sh, du, dw, dw, dh,
+ 			   libyuv::FilterMode::kFilterBilinear);
+@@ -99,11 +120,9 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 			     dstStride[1], dw, dh);
+ 	int ret = 0;
+ #else
+-	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
+-				    sourceStride_[0],
+-				    sourceMapped.planes()[1].data(),
+-				    sourceStride_[1],
+-				    sourceSize_.width, sourceSize_.height,
++	int ret = libyuv::NV12Scale(srcY, sourceStride_[0],
++				    srcUV, sourceStride_[1],
++				    srcWidth, srcHeight,
+ 				    destination->plane(0).data(),
+ 				    dstStride[0],
+ 				    destination->plane(1).data(),
+-- 
+2.56.0
+

@@ -1,0 +1,12 @@
+# onyx: the LineageOS lights HAL from com.android.hardware.light.onyx
+# (Android.bp). The stock vendor's HIDL light@2.0 service keeps running;
+# Android 17 does not use it.
+on early-boot
+    chown system system /sys/class/leds/lcd-backlight/brightness
+    chown system system /sys/class/leds/lcd-backlight/max_brightness
+
+service vendor.light-onyx /apex/com.android.hardware.light.onyx/bin/hw/android.hardware.light-service.lineage
+    class hal
+    user system
+    group system
+    shutdown critical

@@ -1,0 +1,22 @@
+# Sourced by init (PID 1): wdt_fallback <seconds> starts a background shell
+# that holds /dev/watchdog open and feeds it (mtk-wdt, 31 s) for <seconds>,
+# then stops feeding but keeps it open, so that the hardware watchdog resets
+# the device about 31 s later. Closing it instead would not do: the watchdog
+# core then pings a running hardware watchdog itself. The shell uses only
+# builtins and descriptors it opened before, so it keeps working after
+# switch_root has removed the ramdisk.
+wdt_fallback() {
+	[ -c /dev/watchdog ] || { log "wdt: no /dev/watchdog"; return 1; }
+	mkfifo /tmp/wdt-tick
+	(
+		exec 3>/dev/watchdog 5<>/tmp/wdt-tick
+		i=0
+		while [ $i -lt $(($1 / 5)) ]; do
+			echo 1 >&3
+			read -t 5 x <&5
+			i=$((i + 1))
+		done
+		while :; do read -t 3600 x <&5; done
+	) &
+	log "wdt: fed until about $(( $(cut -d. -f1 /proc/uptime) + $1 )) s, reset about 31 s later"
+}

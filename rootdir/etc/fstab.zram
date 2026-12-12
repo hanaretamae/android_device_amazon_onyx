@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# zram swap for LineageOS 24 on 6.18: half of the RAM (about 1.4 GiB of the
+# 2.7 GiB that Android sees), as on the Fire Max 11 (LineageOS sunstone,
+# mmd.zram.size=50%); the user asked for it (2026-11-30, test 348 had 768 MiB
+# as on stock Fire OS 7). fs_mgr takes the percentage of the total memory.
+# The stock vendor init.mt8168.rc sets lz4, page-cluster 0 and swappiness
+# 100. Used by init.onyx.rc (swapon_all).
+/dev/block/zram0    none    swap    defaults    zramsize=50%

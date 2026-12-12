@@ -1,0 +1,156 @@
+SystemUI: Let the power button reveal start from the top edge.
+
+PowerButtonReveal, the light reveal when the screen is turned on with the
+power button, always starts just off the right edge of the screen in its
+natural orientation, at physical_power_button_center_screen_location_y.
+The onyx (Fire HD 8, 2020) has its power button on the top edge, towards
+the left, when held in portrait (its natural orientation). Add
+config_physicalPowerButtonOnTopEdge and
+physical_power_button_center_screen_location_x for such devices: the
+reveal then starts just off the top edge at that X, and grows away from
+it, like the right-edge reveal turned by 90 degrees, in all four
+rotations. The defaults keep the right-edge reveal.
+
+--- a/packages/SystemUI/res/values/config.xml
++++ b/packages/SystemUI/res/values/config.xml
+@@ -674,6 +674,11 @@
+     <!-- Whether to show the side fps hint while on bouncer -->
+     <bool name="config_show_sidefps_hint_on_bouncer">true</bool>
+ 
++    <!-- Whether the physical power button is on the top edge of the screen in its natural
++    orientation (at physical_power_button_center_screen_location_x) instead of the right edge
++    (at physical_power_button_center_screen_location_y). Used by the power button reveal. -->
++    <bool name="config_physicalPowerButtonOnTopEdge">false</bool>
++
+     <!-- Max number of lines we want to show for the bouncer secondary message -->
+     <integer name="bouncer_secondary_message_lines">2</integer>
+ 
+--- a/packages/SystemUI/res/values/dimens.xml
++++ b/packages/SystemUI/res/values/dimens.xml
+@@ -1793,6 +1793,10 @@
+     default that should be overridden by device-specific overlays. -->
+     <dimen name="physical_power_button_center_screen_location_y">620px</dimen>
+ 
++    <!-- X-value of the center of the physical power button when it is on the top edge of the
++    screen in its natural orientation (config_physicalPowerButtonOnTopEdge). -->
++    <dimen name="physical_power_button_center_screen_location_x">0px</dimen>
++
+     <!-- Location on the screen of the center of the fingerprint sensor. For devices with under
+      display fingerprint sensors, this directly corresponds to the fingerprint sensor's location.
+      For devices with sensors on the back of the device, this corresponds to the location on the
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/data/repository/LightRevealScrimRepository.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/data/repository/LightRevealScrimRepository.kt
+@@ -105,7 +105,11 @@ constructor(
+             PowerButtonReveal(
+                 context.resources
+                     .getDimensionPixelSize(R.dimen.physical_power_button_center_screen_location_y)
+-                    .toFloat()
++                    .toFloat(),
++                context.resources
++                    .getDimensionPixelSize(R.dimen.physical_power_button_center_screen_location_x)
++                    .toFloat(),
++                context.resources.getBoolean(R.bool.config_physicalPowerButtonOnTopEdge),
+             )
+         )
+ 
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/LightRevealScrim.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/LightRevealScrim.kt
+@@ -232,7 +232,14 @@ data class CircleReveal(
+ 
+ data class PowerButtonReveal(
+     /** Approximate Y-value of the center of the power button on the physical device. */
+-    val powerButtonY: Float
++    val powerButtonY: Float,
++    /**
++     * Approximate X-value of the center of the power button, used instead of [powerButtonY] when
++     * the button is on the top edge of the screen in its natural orientation ([onTopEdge]).
++     */
++    val powerButtonX: Float = 0f,
++    /** Whether the power button is on the top edge rather than the right edge. */
++    val onTopEdge: Boolean = false,
+ ) : LightRevealEffect {
+ 
+     /**
+@@ -252,7 +259,9 @@ data class PowerButtonReveal(
+             revealGradientEndColorAlpha = 1f - fadeAmount
+             interpolatedRevealAmount = interpolatedAmount
+             @Rotation val rotation = RotationUtils.getRotation(scrim.getContext())
+-            if (rotation == RotationUtils.ROTATION_NONE) {
++            if (onTopEdge) {
++                setTopEdgeRevealGradientBounds(scrim, rotation, interpolatedAmount)
++            } else if (rotation == RotationUtils.ROTATION_NONE) {
+                 setRevealGradientBounds(
+                     width * (1f + OFF_SCREEN_START_AMOUNT) -
+                         width * INCREASE_MULTIPLIER * interpolatedAmount,
+@@ -283,6 +292,53 @@ data class PowerButtonReveal(
+             }
+         }
+     }
++
++    /**
++     * The reveal for a power button on the top edge (in the natural orientation), at
++     * [powerButtonX]: it starts just off that edge and grows away from it, like the right-edge
++     * reveal turned by 90 degrees. In the other rotations that edge is the left (landscape), right
++     * (seascape) or bottom (upside down) one.
++     */
++    private fun setTopEdgeRevealGradientBounds(
++        scrim: LightRevealScrim,
++        @Rotation rotation: Int,
++        amount: Float,
++    ) {
++        with(scrim) {
++            // Along the button's edge the reveal grows by the screen's extent along it; away from
++            // the edge by INCREASE_MULTIPLIER times the extent across it.
++            when (rotation) {
++                RotationUtils.ROTATION_LANDSCAPE -> {
++                    val x = -width * OFF_SCREEN_START_AMOUNT
++                    val y = height - powerButtonX
++                    val across = width * INCREASE_MULTIPLIER * amount
++                    val along = height * amount
++                    setRevealGradientBounds(x - across, y - along, x + across, y + along)
++                }
++                RotationUtils.ROTATION_SEASCAPE -> {
++                    val x = width * (1f + OFF_SCREEN_START_AMOUNT)
++                    val y = powerButtonX
++                    val across = width * INCREASE_MULTIPLIER * amount
++                    val along = height * amount
++                    setRevealGradientBounds(x - across, y - along, x + across, y + along)
++                }
++                RotationUtils.ROTATION_UPSIDE_DOWN -> {
++                    val x = width - powerButtonX
++                    val y = height * (1f + OFF_SCREEN_START_AMOUNT)
++                    val along = width * amount
++                    val across = height * INCREASE_MULTIPLIER * amount
++                    setRevealGradientBounds(x - along, y - across, x + along, y + across)
++                }
++                else -> {
++                    val x = powerButtonX
++                    val y = -height * OFF_SCREEN_START_AMOUNT
++                    val along = width * amount
++                    val across = height * INCREASE_MULTIPLIER * amount
++                    setRevealGradientBounds(x - along, y - across, x + along, y + across)
++                }
++            }
++        }
++    }
+ }
+ 
+ private const val TAG = "LightRevealScrim"
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/CentralSurfacesImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/CentralSurfacesImpl.java
+@@ -1601,8 +1601,13 @@ public class CentralSurfacesImpl implements CoreStartable, CentralSurfaces {
+             mStatusBarKeyguardViewManager.updateResources();
+         }
+ 
+-        mPowerButtonReveal = new PowerButtonReveal(mContext.getResources().getDimensionPixelSize(
+-                com.android.systemui.res.R.dimen.physical_power_button_center_screen_location_y));
++        mPowerButtonReveal = new PowerButtonReveal(
++                mContext.getResources().getDimensionPixelSize(com.android.systemui.res.R.dimen
++                        .physical_power_button_center_screen_location_y),
++                mContext.getResources().getDimensionPixelSize(com.android.systemui.res.R.dimen
++                        .physical_power_button_center_screen_location_x),
++                mContext.getResources().getBoolean(com.android.systemui.res.R.bool
++                        .config_physicalPowerButtonOnTopEdge));
+     }
+ 
+     private void logStateToEventlog() {

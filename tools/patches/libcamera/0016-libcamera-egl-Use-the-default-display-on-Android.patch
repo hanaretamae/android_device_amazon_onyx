@@ -1,0 +1,37 @@
+From ad57443f472564cdbffdfbead5c5079b80b2dc16 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 19:48:22 +0900
+Subject: [PATCH 16/16] libcamera: egl: Use the default display on Android
+
+Android's libEGL has no Mesa surfaceless platform: it loads the vendor's
+driver for its default display, which renders to framebuffer objects
+without a window as well.
+---
+ src/libcamera/egl.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/libcamera/egl.cpp b/src/libcamera/egl.cpp
+index 1bd79d6..3f332e6 100644
+--- a/src/libcamera/egl.cpp
++++ b/src/libcamera/egl.cpp
+@@ -308,9 +308,17 @@ EGLDisplay eGL::probeDisplay()
+ 		return EGL_NO_DISPLAY;
+ 	}
+ 
++#if defined(__ANDROID__)
++	/*
++	 * Android's libEGL loads the vendor's driver and offers only its own
++	 * platform; the default display renders without a window to FBOs.
++	 */
++	display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++#else
+ 	display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
+ 					EGL_DEFAULT_DISPLAY,
+ 					nullptr);
++#endif
+ 
+ 	if (display == EGL_NO_DISPLAY) {
+ 		LOG(eGL, Info) << "Unable to get EGL display";
+-- 
+2.56.0
+

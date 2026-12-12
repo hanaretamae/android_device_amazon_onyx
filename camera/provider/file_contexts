@@ -1,0 +1,4 @@
+(/.*)?                                                          u:object_r:vendor_file:s0
+/etc(/.*)?                                                      u:object_r:vendor_configs_file:s0
+/etc/libcamera/ipa-modules(/.*)?                                u:object_r:vendor_file:s0
+/bin/hw/android\.hardware\.camera\.provider-service\.onyx       u:object_r:hal_camera_default_exec:s0

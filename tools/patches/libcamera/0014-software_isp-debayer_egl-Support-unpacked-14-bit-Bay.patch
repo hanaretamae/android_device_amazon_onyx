@@ -1,0 +1,114 @@
+From 7d0f9cec6ec817daa10b38edc8322438742016a0 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 19:12:57 +0900
+Subject: [PATCH] software_isp: debayer_egl: Support unpacked 14-bit Bayer
+ input
+
+Take 14-bit samples in the low bits of 16-bit words (the MediaTek CAMSV
+output of onyx, as the CPU debayer does with 0001) as a two-channel
+texture. A dma-buf imported for GL_RG is DRM_FORMAT_GR88, so that its
+first byte is the red channel as with glTexImage2D(GL_RG).
+---
+ src/libcamera/egl.cpp                      |  2 +-
+ src/libcamera/shaders/bayer_unpacked.frag  |  3 +++
+ src/libcamera/software_isp/debayer_egl.cpp | 25 ++++++++++++++++++++++
+ 3 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/src/libcamera/egl.cpp b/src/libcamera/egl.cpp
+index 7ec7a65..1836afc 100644
+--- a/src/libcamera/egl.cpp
++++ b/src/libcamera/egl.cpp
+@@ -180,7 +180,7 @@ int eGL::createDMABufTexture2D(eGLImage &eglImage, int fd, bool output)
+ 		drm_format = DRM_FORMAT_R8;
+ 		break;
+ 	case GL_RG:
+-		drm_format = DRM_FORMAT_RG88;
++		drm_format = DRM_FORMAT_GR88; /* byte 0 in R, as glTexImage2D(GL_RG) */
+ 		break;
+ 	case GL_RGBA:
+ 		drm_format = DRM_FORMAT_ARGB8888;
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index 10c5e94..901fa48 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -48,6 +48,9 @@ void main(void) {
+     #elif defined(RAW12P)
+     #define pixel(p) p.r / 16.0 + p.g * 16.0
+     #define fetch(x, y) pixel(texture2D(tex_y, vec2(x, y)))
++    #elif defined(RAW14)
++    #define pixel(p) p.r / 64.0 + p.g * 4.0
++    #define fetch(x, y) pixel(texture2D(tex_y, vec2(x, y)))
+     #else
+     #define fetch(x, y) texture2D(tex_y, vec2(x, y)).r
+     #endif
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 02651fe..aa6c611 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -70,6 +70,17 @@ int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ 		return 0;
+ 	}
+ 
++	/* 14-bit samples in the low bits of 16-bit words */
++	if (bayerFormat.bitDepth == 14 &&
++	    bayerFormat.packing == BayerFormat::Packing::None &&
++	    isStandardBayerOrder(bayerFormat.order)) {
++		config.bpp = 16;
++		config.patternSize.width = 2;
++		config.patternSize.height = 2;
++		config.outputFormats = outputFormats;
++		return 0;
++	}
++
+ 	if (bayerFormat.bitDepth == 10 &&
+ 	    bayerFormat.packing == BayerFormat::Packing::CSI2 &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+@@ -182,24 +193,28 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
+ 	case libcamera::formats::SBGGR8:
+ 	case libcamera::formats::SBGGR10_CSI2P:
+ 	case libcamera::formats::SBGGR12_CSI2P:
++	case libcamera::formats::SBGGR14:
+ 		firstRed_x_ = 1.0;
+ 		firstRed_y_ = 1.0;
+ 		break;
+ 	case libcamera::formats::SGBRG8:
+ 	case libcamera::formats::SGBRG10_CSI2P:
+ 	case libcamera::formats::SGBRG12_CSI2P:
++	case libcamera::formats::SGBRG14:
+ 		firstRed_x_ = 0.0;
+ 		firstRed_y_ = 1.0;
+ 		break;
+ 	case libcamera::formats::SGRBG8:
+ 	case libcamera::formats::SGRBG10_CSI2P:
+ 	case libcamera::formats::SGRBG12_CSI2P:
++	case libcamera::formats::SGRBG14:
+ 		firstRed_x_ = 1.0;
+ 		firstRed_y_ = 0.0;
+ 		break;
+ 	case libcamera::formats::SRGGB8:
+ 	case libcamera::formats::SRGGB10_CSI2P:
+ 	case libcamera::formats::SRGGB12_CSI2P:
++	case libcamera::formats::SRGGB14:
+ 		firstRed_x_ = 0.0;
+ 		firstRed_y_ = 0.0;
+ 		break;
+@@ -249,6 +264,16 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
+ 			shaderStridePixels_ = width_;
+ 		}
+ 		break;
++	case libcamera::formats::SBGGR14:
++	case libcamera::formats::SGBRG14:
++	case libcamera::formats::SGRBG14:
++	case libcamera::formats::SRGGB14:
++		egl_.pushEnv(shaderEnv, "#define RAW14");
++		fragmentShaderData = bayer_unpacked_frag;
++		vertexShaderData = bayer_unpacked_vert;
++		glFormat_ = GL_RG;
++		bytesPerPixel_ = 2;
++		break;
+ 	};
+ 
+ 	if (egl_.compileVertexShader(vertexShaderId_, vertexShaderData,
+-- 
+2.56.0
+

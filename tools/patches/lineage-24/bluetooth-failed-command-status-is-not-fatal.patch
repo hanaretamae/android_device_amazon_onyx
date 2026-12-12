@@ -1,0 +1,42 @@
+Do not abort Bluetooth when a controller rejects a listed standard command.
+
+The MT8168 connsys (onyx) lists READ_DEFAULT_ERRONEOUS_DATA_REPORTING
+(0x0c5a) in its supported commands and answers it with a failed Command
+Status instead of a Command Complete. hci_layer then asserts "was not
+expecting status event" and com.android.bluetooth aborts on every enable
+(onyx test 358). hci_layer already turns an UNKNOWN_HCI_COMMAND Command
+Status for a vendor command into an empty Command Complete; do the same
+for any failed Command Status of a standard command. The erroneous data
+reporting handler treats that as an invalid response and goes on; the
+other handlers still assert.
+
+diff --git a/system/gd/hci/hci_layer.cc b/system/gd/hci/hci_layer.cc
+index fd85769..f109c34 100644
+--- a/system/gd/hci/hci_layer.cc
++++ b/system/gd/hci/hci_layer.cc
+@@ -260,12 +260,23 @@ struct HciLayer::impl {
+     using WaitingFor = CommandQueueEntry::WaitingFor;
+     WaitingFor waiting_for = command_queue_.front().waiting_for_;
+     CommandStatusView status_view = CommandStatusView::Create(event);
+-    if (is_vendor_specific && (is_status && waiting_for == WaitingFor::COMPLETE) &&
+-        (status_view.IsValid() && status_view.GetStatus() == ErrorCode::UNKNOWN_HCI_COMMAND)) {
++    if ((is_status && waiting_for == WaitingFor::COMPLETE) && status_view.IsValid() &&
++        (is_vendor_specific ? status_view.GetStatus() == ErrorCode::UNKNOWN_HCI_COMMAND
++                            : status_view.GetStatus() != ErrorCode::SUCCESS)) {
+       // If this is a command status of a vendor specific command, and command complete is expected,
+       // we can't treat this as hard failure since we have no way of probing this lack of support at
+       // earlier time. Instead we let the command complete handler handle a empty Command Complete
+       // packet, which will be interpreted as invalid response.
++      //
++      // Some controllers list a standard command as supported and still reject it with a failed
++      // Command Status (the MT8168 connsys answers READ_DEFAULT_ERRONEOUS_DATA_REPORTING so).
++      // Hand those to the complete handler the same way: handlers that can live without the
++      // command (read_default_erroneous_data_reporting_handler) see an invalid response, the
++      // rest still assert there.
++      if (!is_vendor_specific) {
++        log::warn("{} failed with command status {}", OpCodeText(op_code),
++                  ErrorCodeText(status_view.GetStatus()));
++      }
+ 
+       auto payload = std::make_unique<packet::RawBuilder>();
+       payload->AddOctets1(static_cast<uint8_t>(status_view.GetStatus()));

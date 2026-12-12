@@ -1,0 +1,29 @@
+; SPDX-License-Identifier: Apache-2.0
+;
+; 6.18 rules for the stock vendor with the Mesa/minigbm display stack, from the
+; LineageOS 20 tree's device/amazon/onyx/system-618/vendor_compat.cil without
+; the camera provider and V4L2 Codec2 rules (those system services are not
+; part of the LineageOS 24 product yet). Appended to
+; sepolicy/vendor_28.0.0.compat.cil (Android.bp).
+
+; dri_device is declared by the stock vendor policy. The in-process Mesa and
+; minigbm clients access DRM buffers on 6.18.
+(allow bootanim dri_device (chr_file (getattr map)))
+(allow cameraserver dri_device (chr_file (map)))
+(allow mediaserver dri_device (chr_file (getattr map)))
+(allow mediaswcodec dri_device (chr_file (getattr open read write ioctl map)))
+(allow priv_app dri_device (chr_file (getattr)))
+(allow surfaceflinger dri_device (chr_file (getattr map)))
+(allow system_server dri_device (chr_file (getattr map)))
+(allow untrusted_app dri_device (chr_file (getattr map)))
+
+; libdrm reads the device identity of the two 6.18 DRM devices.
+(genfscon sysfs /devices/platform/soc/13040000.gpu/uevent (u object_r sysfs_gpu ((s0) (s0))))
+(genfscon sysfs /devices/platform/soc/14000000.syscon/mediatek-drm.1.auto/uevent (u object_r sysfs_gpu ((s0) (s0))))
+
+; The VCU driver lends encoder input buffers allocated by minigbm to vpud.
+(allow vpud_native hal_graphics_allocator_default (fd (use)))
+
+; On 6.18 init supplies a fixed LD_PRELOAD path on the read-only vendor
+; partition for this daemon. Preserve it across the init-to-vpud transition.
+(allow init vpud_native (process (noatsecure)))

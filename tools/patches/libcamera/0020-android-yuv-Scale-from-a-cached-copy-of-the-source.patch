@@ -1,0 +1,108 @@
+From b065413c474209abee501e6dd11b1442cd893663 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 21:22:16 +0900
+Subject: [PATCH] android: yuv: Scale from a cached copy of the source
+
+The source of the YUV post-processor may be mapped uncached: minigbm
+allocates the dumb buffers of mainline mediatek-drm, which are write-
+combined. The bilinear scaler reads each source line more than once,
+which made a 1280x720 to 640x480 scale take about 30 ms on onyx and
+dropped 1 frame in 7 at 30 fps. Copy the area to scale to cached memory
+with one sequential pass first, and keep the buffers between frames.
+---
+ src/android/yuv/post_processor_yuv.cpp | 36 +++++++++++++++++++-------
+ src/android/yuv/post_processor_yuv.h   |  5 ++++
+ 2 files changed, 31 insertions(+), 10 deletions(-)
+
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index 0ed3568..d9d5be4 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -91,10 +91,26 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 			    destinationSize_.height / destinationSize_.width & ~1u;
+ 	const unsigned int x0 = (sourceSize_.width - srcWidth) / 2 & ~1u;
+ 	const unsigned int y0 = (sourceSize_.height - srcHeight) / 2 & ~1u;
+-	const uint8_t *srcY = sourceMapped.planes()[0].data() +
+-			      y0 * sourceStride_[0] + x0;
+-	const uint8_t *srcUV = sourceMapped.planes()[1].data() +
+-			       y0 / 2 * sourceStride_[1] + x0;
++	const uint8_t *mappedY = sourceMapped.planes()[0].data() +
++				 y0 * sourceStride_[0] + x0;
++	const uint8_t *mappedUV = sourceMapped.planes()[1].data() +
++				  y0 / 2 * sourceStride_[1] + x0;
++
++	/*
++	 * Copy the area to scale to cached memory first. The source may be
++	 * mapped uncached (write-combined, as the dumb buffers of mainline
++	 * mediatek-drm that minigbm allocates), where the scaler's repeated
++	 * reads of each line are slow: on onyx the bilinear 1280x720 to
++	 * 640x480 scale took about 30 ms a frame and dropped 1 in 7 frames
++	 * at 30 fps. One sequential copy reads each byte once.
++	 */
++	const unsigned int uvHeight = (srcHeight + 1) / 2;
++	sourceCopy_.resize(srcWidth * (srcHeight + uvHeight));
++	uint8_t *srcY = sourceCopy_.data();
++	uint8_t *srcUV = srcY + srcWidth * srcHeight;
++	libyuv::CopyPlane(mappedY, sourceStride_[0], srcY, srcWidth, srcWidth, srcHeight);
++	libyuv::CopyPlane(mappedUV, sourceStride_[1], srcUV, srcWidth, srcWidth, uvHeight);
++	const unsigned int copyStride[2] = { srcWidth, srcWidth };
+ 
+ #if LIBYUV_VERSION < 1770
+ 	/* No NV12Scale(): scale Y, and U and V split out of the UV plane. */
+@@ -102,15 +118,15 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 	const unsigned int sh = (srcHeight + 1) / 2;
+ 	const unsigned int dw = (destinationSize_.width + 1) / 2;
+ 	const unsigned int dh = (destinationSize_.height + 1) / 2;
+-	std::vector<uint8_t> tmp(2 * sw * sh + 2 * dw * dh);
+-	uint8_t *su = tmp.data(), *sv = su + sw * sh;
++	scratch_.resize(2 * sw * sh + 2 * dw * dh);
++	uint8_t *su = scratch_.data(), *sv = su + sw * sh;
+ 	uint8_t *du = sv + sw * sh, *dv = du + dw * dh;
+ 
+-	libyuv::ScalePlane(srcY, sourceStride_[0], srcWidth, srcHeight,
++	libyuv::ScalePlane(srcY, copyStride[0], srcWidth, srcHeight,
+ 			   destination->plane(0).data(), dstStride[0],
+ 			   destinationSize_.width, destinationSize_.height,
+ 			   libyuv::FilterMode::kFilterBilinear);
+-	libyuv::SplitUVPlane(srcUV, sourceStride_[1],
++	libyuv::SplitUVPlane(srcUV, copyStride[1],
+ 			     su, sw, sv, sw, sw, sh);
+ 	libyuv::ScalePlane(su, sw, sw, sh, du, dw, dw, dh,
+ 			   libyuv::FilterMode::kFilterBilinear);
+@@ -120,8 +136,8 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 			     dstStride[1], dw, dh);
+ 	int ret = 0;
+ #else
+-	int ret = libyuv::NV12Scale(srcY, sourceStride_[0],
+-				    srcUV, sourceStride_[1],
++	int ret = libyuv::NV12Scale(srcY, copyStride[0],
++				    srcUV, copyStride[1],
+ 				    srcWidth, srcHeight,
+ 				    destination->plane(0).data(),
+ 				    dstStride[0],
+diff --git a/src/android/yuv/post_processor_yuv.h b/src/android/yuv/post_processor_yuv.h
+index ed7bb1f..cec5e1b 100644
+--- a/src/android/yuv/post_processor_yuv.h
++++ b/src/android/yuv/post_processor_yuv.h
+@@ -7,6 +7,8 @@
+ 
+ #pragma once
+ 
++#include <vector>
++
+ #include "../post_processor.h"
+ 
+ #include <libcamera/geometry.h>
+@@ -28,6 +30,9 @@ private:
+ 
+ 	libcamera::Size sourceSize_;
+ 	libcamera::Size destinationSize_;
++	/* Cached copy of the source area, and scaling scratch space */
++	std::vector<uint8_t> sourceCopy_;
++	std::vector<uint8_t> scratch_;
+ 	unsigned int sourceLength_[2] = {};
+ 	unsigned int destinationLength_[2] = {};
+ 	unsigned int sourceStride_[2] = {};
+-- 
+2.56.0
+

@@ -1,0 +1,54 @@
+From ff66c0164414b8059f175ef9546e95d2d4e6438e Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 14:47:36 +0900
+Subject: [PATCH 05/11] ipa: simple: Report the sensor's frame duration limits
+
+Android's camera HAL requires FrameDurationLimits and fails to initialise a
+camera without it. Report the range that the sensor's blanking allows for
+its mode (minimum line length, minimum and maximum frame length, pixel
+rate). The soft IPA does not control the frame duration.
+---
+ src/ipa/simple/soft_simple.cpp | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 629e1a3..7bbef30 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -5,6 +5,7 @@
+  * Simple Software Image Processing Algorithm module
+  */
+ 
++#include <algorithm>
+ #include <chrono>
+ #include <stdint.h>
+ #include <sys/mman.h>
+@@ -178,6 +179,25 @@ int IPASoftSimple::init(const IPASettings &settings,
+ 	}
+ 
+ 	ControlInfoMap::Map ctrlMap = context_.ctrlMap;
++
++	/*
++	 * The frame durations of the sensor's mode, which Android's camera HAL
++	 * requires. The soft IPA does not control the frame duration; it is
++	 * reported, as the range that the blanking allows.
++	 */
++	if (sensorInfo.pixelRate && sensorInfo.minLineLength &&
++	    sensorInfo.minFrameLength) {
++		uint64_t pixelRate = sensorInfo.pixelRate;
++		int64_t minDuration = static_cast<uint64_t>(sensorInfo.minLineLength) *
++				      sensorInfo.minFrameLength * 1000000 / pixelRate;
++		int64_t maxDuration = static_cast<uint64_t>(sensorInfo.minLineLength) *
++				      std::max(sensorInfo.maxFrameLength,
++					       sensorInfo.minFrameLength) *
++				      1000000 / pixelRate;
++		ctrlMap[&controls::FrameDurationLimits] =
++			ControlInfo(minDuration, maxDuration, minDuration);
++	}
++
+ 	*ipaControls = ControlInfoMap(std::move(ctrlMap), controls::controls);
+ 
+ 	/*
+-- 
+2.56.0
+

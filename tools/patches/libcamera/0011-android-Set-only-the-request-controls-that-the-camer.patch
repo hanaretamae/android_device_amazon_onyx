@@ -1,0 +1,51 @@
+From fb126d85075e9ffe1847549bc15167f851735cef Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 15:12:51 +0900
+Subject: [PATCH 11/11] android: Set only the request controls that the camera
+ has
+
+processControls() set ScalerCrop, FaceDetectMode and TestPatternMode
+whenever Android's settings have them, and libcamera logs an error for
+each control that the camera does not have, on every request (the simple
+pipeline has no FaceDetectMode). Set them only if the camera has them.
+---
+ src/android/camera_device.cpp | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index d32c56b..211f64e 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -871,7 +871,11 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 	/* Translate the Android request settings to libcamera controls. */
+ 	ControlList &controls = descriptor->request_->controls();
+ 	camera_metadata_ro_entry_t entry;
+-	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
++	/* Set only the controls that the camera has: others fail validation. */
++	const ControlInfoMap &cameraControls = camera_->controls();
++
++	if (cameraControls.count(&controls::ScalerCrop) &&
++	    settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
+ 		const int32_t *data = entry.data.i32;
+ 		Rectangle cropRegion{ data[0], data[1],
+ 				      static_cast<unsigned int>(data[2]),
+@@ -879,12 +883,14 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 		controls.set(controls::ScalerCrop, cropRegion);
+ 	}
+ 
+-	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
++	if (cameraControls.count(&controls::draft::FaceDetectMode) &&
++	    settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
+ 		const uint8_t *data = entry.data.u8;
+ 		controls.set(controls::draft::FaceDetectMode, data[0]);
+ 	}
+ 
+-	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &entry)) {
++	if (cameraControls.count(&controls::draft::TestPatternMode) &&
++	    settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &entry)) {
+ 		const int32_t data = *entry.data.i32;
+ 		int32_t testPatternMode = controls::draft::TestPatternModeOff;
+ 		switch (data) {
+-- 
+2.56.0
+

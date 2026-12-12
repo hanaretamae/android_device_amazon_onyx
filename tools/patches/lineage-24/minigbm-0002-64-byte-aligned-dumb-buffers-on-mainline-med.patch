@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 23:46:17 +0900
+Subject: [PATCH 2/3] minigbm: 64-byte aligned dumb buffers on mainline
+ mediatek-drm
+
+panfrost (Mali-G52) imports linear buffers only when the row stride and
+plane offsets are multiples of 64 bytes; allocate in 64 pixel wide steps
+(LineageOS 20 minigbm-0003, ported: the backend keeps the dumb drivers'
+bo_export, which drv_bo_get_plane_fd calls without a check).
+---
+ dumb_driver.c | 37 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/dumb_driver.c b/dumb_driver.c
+index 98c9ba7..5b9414c 100644
+--- a/dumb_driver.c
++++ b/dumb_driver.c
+@@ -65,6 +65,30 @@ static int dumb_bo_create_with_modifiers(struct bo *bo, uint32_t width, uint32_t
+ 	return -EINVAL;
+ }
+ 
++/*
++ * Mainline mediatek-drm: the GPU (Mali-G52, panfrost) imports linear buffers
++ * only when their row stride and plane offsets are multiples of 64 bytes, and
++ * the dumb buffer pitch is just width * cpp. Allocate 64 pixels wide steps,
++ * which gives a 64-byte multiple at every bpp.
++ */
++static int mediatek_dumb_bo_create(struct bo *bo, uint32_t width, uint32_t height,
++				   uint32_t format, uint64_t use_flags)
++{
++	return drv_dumb_bo_create(bo, ALIGN(width, 64), height, format, use_flags);
++}
++
++static int mediatek_dumb_bo_create_with_modifiers(struct bo *bo, uint32_t width,
++						  uint32_t height, uint32_t format,
++						  const uint64_t *modifiers, uint32_t count)
++{
++	for (uint32_t i = 0; i < count; i++) {
++		if (modifiers[i] == DRM_FORMAT_MOD_LINEAR)
++			return mediatek_dumb_bo_create(bo, width, height, format, 0);
++	}
++
++	return -EINVAL;
++}
++
+ INIT_DUMB_DRIVER(evdi)
+ INIT_DUMB_DRIVER(komeda)
+ INIT_DUMB_DRIVER(marvell)
+@@ -80,5 +104,16 @@ INIT_DUMB_DRIVER(vkms)
+ INIT_DUMB_DRIVER(rockchip)
+ #endif
+ #ifndef DRV_MEDIATEK
+-INIT_DUMB_DRIVER(mediatek)
++const struct backend backend_mediatek = {
++	.name = "mediatek",
++	.init = dumb_driver_init,
++	.bo_create = mediatek_dumb_bo_create,
++	.bo_create_with_modifiers = mediatek_dumb_bo_create_with_modifiers,
++	.bo_destroy = drv_dumb_bo_destroy,
++	.bo_import = drv_prime_bo_import,
++	.bo_export = drv_prime_bo_export,
++	.bo_map = drv_dumb_bo_map,
++	.bo_unmap = drv_bo_munmap,
++	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
++};
+ #endif

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- The power button is on the top edge in portrait, towards the left
+         (Fire HD 8, 2020). The reveal starts there when the screen is turned
+         on with it. -->
+    <bool name="config_physicalPowerButtonOnTopEdge">true</bool>
+
+    <!-- Measured on a photo of the device (2026-12-01): the button's center
+         is about 35 % of the active area's width from its left edge. -->
+    <dimen name="physical_power_button_center_screen_location_x">280px</dimen>
+</resources>

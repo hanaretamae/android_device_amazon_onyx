@@ -1,0 +1,18 @@
+// ION for the stock vpud on the 6.18 kernel (vcu_ion_shim.c, the same source
+// as the LineageOS 20 tree's device/amazon/onyx/vcu-ion-shim). The stock vpud
+// is 32-bit and runs with VNDK 28. In the vendor addon (onyx-vendor-addon,
+// ../Android.bp) with codec2/vpud.rc, which preloads it into vpud only. The
+// VCU decoder and encoder lend vpud their buffers as dma-bufs, which it maps
+// through this shim (docs/PORTING_PLAN.md tests 214, 215, 280).
+cc_library_shared {
+    name: "libvcu_ion_shim",
+    vendor: true,
+    compile_multilib: "32",
+    srcs: ["vcu_ion_shim.c"],
+    shared_libs: ["liblog"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-fvisibility=hidden",
+    ],
+}

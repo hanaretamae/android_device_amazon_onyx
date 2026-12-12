@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 15:37:31 +0900
+Subject: [PATCH 6/6] minigbm: buffer ids unique across allocator processes
+
+Importers find a buffer they already hold by the handle id, a counter unique
+only within one allocator process. onyx runs two allocators, the AIDL one in
+a vendor APEX and the stock HIDL one with the gralloc0 module; their ids
+collided in SurfaceFlinger, which took the screenrecord encoder buffer for an
+800x226 layer buffer and aborted ("output buffer not gpu writeable", tests
+408 and 409). Use the inode number of the first plane dma-buf, which the
+kernel makes unique, and the counter only if fstat fails.
+
+Change-Id: I2d1f24ea4d6f209522442fbc2f3399f5778c179a
+---
+ cros_gralloc/cros_gralloc_driver.cc | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index 9fa10bb..50524f1 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -11,6 +11,7 @@
+ #include <fcntl.h>
+ #include <hardware/gralloc.h>
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ #include <syscall.h>
+ #include <xf86drm.h>
+ 
+@@ -331,8 +332,20 @@ int32_t cros_gralloc_driver::allocate(const struct cros_gralloc_buffer_descripto
+ 		hnd->fds[hnd->num_planes] = ret;
+ 	}
+ 
++	/*
++	 * Importers find a buffer they already hold by this id (retain()). A counter
++	 * is unique only within one allocator process, and onyx runs two: the AIDL
++	 * allocator in a vendor APEX and the stock HIDL allocator, which loads the
++	 * gralloc0 module. Their ids collided in SurfaceFlinger, which then took the
++	 * encoder buffer of screenrecord for an 800x226 layer buffer and aborted
++	 * (tests 408 and 409). The kernel gives every dma-buf a unique inode number.
++	 */
+ 	static std::atomic<uint32_t> next_buffer_id{ 1 };
+-	hnd->id = next_buffer_id++;
++	struct stat st;
++	if (fstat(hnd->fds[0], &st) == 0 && st.st_ino != 0)
++		hnd->id = static_cast<uint32_t>(st.st_ino);
++	else
++		hnd->id = next_buffer_id++;
+ 	hnd->width = drv_bo_get_width(bo);
+ 	hnd->height = drv_bo_get_height(bo);
+ 	hnd->format = drv_bo_get_format(bo);
+-- 
+2.56.1
+

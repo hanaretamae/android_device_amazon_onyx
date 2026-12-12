@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  onyx (LineageOS 24 on 6.18): the V4L2 Codec2 components (external/v4l2_codec2
+  with tools/patches/lineage-24/v4l2_codec2-*, mainline mediatek vcodec on the
+  stock vpud). Decoders: H.264, VP8, VP9 (MM21 detiled by the CPU,
+  v4l2_codec2-0002); the driver also has H.265, not enabled yet. Encoder:
+  H.264 (landscape or portrait). The limits are those of the LineageOS 20 tree
+  (device/amazon/onyx/codec2-v4l2). Codec2InfoBuilder lists a component only
+  with an entry here.
+-->
+<MediaCodecs>
+    <Decoders>
+        <MediaCodec name="c2.v4l2.avc.decoder" type="video/avc">
+            <Limit name="size" min="16x16" max="1920x1088" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" range="1-489600" />
+            <Limit name="bitrate" range="1-40000000" />
+            <Limit name="concurrent-instances" max="4" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+        <MediaCodec name="c2.v4l2.vp8.decoder" type="video/x-vnd.on2.vp8">
+            <Limit name="size" min="16x16" max="1920x1088" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" range="1-489600" />
+            <Limit name="bitrate" range="1-40000000" />
+            <Limit name="concurrent-instances" max="4" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+        <MediaCodec name="c2.v4l2.vp9.decoder" type="video/x-vnd.on2.vp9">
+            <Limit name="size" min="16x16" max="1920x1088" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" range="1-244800" />
+            <Limit name="bitrate" range="1-40000000" />
+            <Limit name="concurrent-instances" max="4" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+    </Decoders>
+    <Encoders>
+        <MediaCodec name="c2.v4l2.avc.encoder" type="video/avc">
+            <Limit name="size" min="32x32" max="1920x1088" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" range="1-244800" />
+            <Limit name="bitrate" range="64-20000000" />
+            <Limit name="concurrent-instances" max="2" />
+            <!-- portrait frames up to 1088x1920 (ack-6.18 0086, like the
+                 stock OMX.MTK.VIDEO.ENCODER.AVC) -->
+            <Feature name="can-swap-width-height" />
+        </MediaCodec>
+    </Encoders>
+</MediaCodecs>

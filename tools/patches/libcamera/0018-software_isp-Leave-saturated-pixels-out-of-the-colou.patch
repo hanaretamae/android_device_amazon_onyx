@@ -1,0 +1,134 @@
+From eed39d67eca51b21eed7dded69e2a59b38f7ef92 Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 20:29:11 +0900
+Subject: [PATCH] software_isp: Leave saturated pixels out of the colour sums
+
+A bright light in the scene saturates all the channels of its pixels,
+so they add equal amounts to the red, green and blue sums and pull the
+grey world AWB gains towards 1: the rest of the scene gets a green tint.
+Sum only the pixels with no channel within about 2% of the maximum and
+count them, so that the AWB subtracts the black level for those pixels
+only. The histogram still has all the sampled pixels.
+---
+ .../internal/software_isp/swisp_stats.h       |  5 ++++
+ src/ipa/simple/algorithms/awb.cpp             |  7 ++---
+ src/libcamera/software_isp/swstats_cpu.cpp    | 30 +++++++++++++++----
+ 3 files changed, 31 insertions(+), 11 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index d9d0d9b..295a054 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -31,6 +31,11 @@ struct SwIspStats {
+ 	 * \brief Sums of colour channels of all the sampled pixels
+ 	 */
+ 	RGB<uint64_t> sum_;
++	/**
++	 * \brief Number of the sampled pixels in sum_: those with no saturated
++	 * colour channel
++	 */
++	uint64_t sumCount_;
+ 	/**
+ 	 * \brief Number of bins in the yHistogram
+ 	 */
+diff --git a/src/ipa/simple/algorithms/awb.cpp b/src/ipa/simple/algorithms/awb.cpp
+index 05155c8..228c855 100644
+--- a/src/ipa/simple/algorithms/awb.cpp
++++ b/src/ipa/simple/algorithms/awb.cpp
+@@ -7,7 +7,6 @@
+ 
+ #include "awb.h"
+ 
+-#include <numeric>
+ #include <stdint.h>
+ 
+ #include <libcamera/base/log.h>
+@@ -49,7 +48,6 @@ void Awb::process(IPAContext &context,
+ 		  const SwIspStats *stats,
+ 		  ControlList &metadata)
+ {
+-	const SwIspStats::Histogram &histogram = stats->yHistogram;
+ 	const uint8_t blackLevel = context.activeState.blc.level;
+ 
+ 	metadata.set(controls::ColourGains, { frameContext.gains.r(),
+@@ -63,9 +61,8 @@ void Awb::process(IPAContext &context,
+ 	 * would be off if they were computed from the whole brightness range
+ 	 * rather than from the sensor range.
+ 	 */
+-	const uint64_t nPixels = std::accumulate(
+-		histogram.begin(), histogram.end(), uint64_t(0));
+-	const uint64_t offset = blackLevel * nPixels;
++	/* The sums are of the unsaturated pixels only. */
++	const uint64_t offset = blackLevel * stats->sumCount_;
+ 	const uint64_t minValid = 1;
+ 	/*
+ 	 * Make sure the sums are at least minValid, while preventing unsigned
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index fef4b8f..5a17434 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -177,12 +177,26 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+                                           \
+ 	uint64_t sumR = 0;                \
+ 	uint64_t sumG = 0;                \
+-	uint64_t sumB = 0;
++	uint64_t sumB = 0;                \
++	uint64_t sumN = 0;
+ 
+-#define SWSTATS_ACCUMULATE_LINE_STATS(div) \
+-	sumR += r;                         \
+-	sumG += g;                         \
+-	sumB += b;                         \
++/*
++ * Saturated pixels (any channel within about 2% of the maximum, in the 8-bit
++ * scale: 250 * div) stay out of the colour sums: the clipped channels would
++ * pull the AWB gains towards 1, tinting the rest of a scene with a bright
++ * light. They still count in the histogram.
++ */
++static constexpr unsigned int kSaturatedValue = 250;
++
++#define SWSTATS_ACCUMULATE_LINE_STATS(div)                  \
++	if (r < kSaturatedValue * (div) &&                  \
++	    g < kSaturatedValue * (div) &&                  \
++	    b < kSaturatedValue * (div)) {                  \
++		sumR += r;                                  \
++		sumG += g;                                  \
++		sumB += b;                                  \
++		sumN++;                                     \
++	}                                                   \
+                                            \
+ 	yVal = r * kRedYMul;               \
+ 	yVal += g * kGreenYMul;            \
+@@ -192,7 +206,8 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ #define SWSTATS_FINISH_LINE_STATS() \
+ 	stats.sum_.r() += sumR;     \
+ 	stats.sum_.g() += sumG;     \
+-	stats.sum_.b() += sumB;
++	stats.sum_.b() += sumB;     \
++	stats.sumCount_ += sumN;
+ 
+ void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
+ {
+@@ -417,6 +432,7 @@ void SwStatsCpu::startFrame(uint32_t frame)
+ 
+ 	for (auto &s : stats_) {
+ 		s.sum_ = RGB<uint64_t>({ 0, 0, 0 });
++		s.sumCount_ = 0;
+ 		s.yHistogram.fill(0);
+ 	}
+ }
+@@ -434,9 +450,11 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 
+ 	if (valid) {
+ 		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });
++		sharedStats_->sumCount_ = 0;
+ 		sharedStats_->yHistogram.fill(0);
+ 		for (const auto &s : stats_) {
+ 			sharedStats_->sum_ += s.sum_;
++			sharedStats_->sumCount_ += s.sumCount_;
+ 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
+ 				sharedStats_->yHistogram[j] += s.yHistogram[j];
+ 		}
+-- 
+2.56.0
+

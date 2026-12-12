@@ -1,0 +1,77 @@
+Subject: [PATCH] android: mm: generic: Log the handle of buffers it cannot use
+
+Test 402 on onyx still failed with "Discontiguous planes are not supported"
+after the reserved region descriptor was skipped. Log the handle, the
+answer of minigbm's gralloc0 module and each descriptor's file, so that
+the next test shows which descriptor differs.
+---
+ src/android/mm/generic_camera_buffer.cpp | 30 ++++++++++++++++++++----
+ 1 file changed, 26 insertions(+), 4 deletions(-)
+
+diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
+index c891310..1411909 100644
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -40,7 +40,8 @@ struct CrosGralloc0BufferInfo {
+ 
+ constexpr int kCrosGrallocDrmGetBufferInfo = 4;
+ 
+-bool crosBufferInfo(buffer_handle_t handle, CrosGralloc0BufferInfo *info)
++/* 0 or the error of minigbm's perform(); -ENODEV without minigbm's module. */
++int crosBufferInfo(buffer_handle_t handle, CrosGralloc0BufferInfo *info)
+ {
+ 	static const gralloc_module_t *module = []() -> const gralloc_module_t * {
+ 		const hw_module_t *m = nullptr;
+@@ -51,10 +52,29 @@ bool crosBufferInfo(buffer_handle_t handle, CrosGralloc0BufferInfo *info)
+ 	}();
+ 
+ 	if (!module || !module->perform)
+-		return false;
++		return -ENODEV;
+ 
+ 	return module->perform(module, kCrosGrallocDrmGetBufferInfo, handle,
+-			       info) == 0;
++			       info);
++}
++
++/* Describe a buffer whose descriptors could not be used, for the log. */
++void logHandle(buffer_handle_t handle, int layoutRet,
++	       const CrosGralloc0BufferInfo &layout)
++{
++	LOG(HAL, Error) << "Handle: numFds " << handle->numFds
++			<< ", numInts " << handle->numInts
++			<< "; gralloc0 buffer info: " << layoutRet
++			<< ", numFds " << layout.numFds
++			<< ", fourcc 0x" << std::hex << layout.drmFourcc << std::dec;
++	for (int i = 0; i < handle->numFds; i++) {
++		struct stat st = {};
++		const int fd = handle->data[i];
++		const int ret = fd < 0 ? -EBADF : fstat(fd, &st) ? -errno : 0;
++		LOG(HAL, Error) << "  fd[" << i << "] " << fd << ": " << ret
++				<< " dev " << st.st_dev << " ino " << st.st_ino
++				<< " size " << (fd < 0 ? -1 : lseek(fd, 0, SEEK_END));
++	}
+ }
+ 
+ /* Whether two file descriptors refer to the same file (dma-buf). */
+@@ -126,7 +146,8 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 	 * descriptors then.
+ 	 */
+ 	CrosGralloc0BufferInfo layout = {};
+-	const bool haveLayout = crosBufferInfo(camera3Buffer, &layout) &&
++	const int layoutRet = crosBufferInfo(camera3Buffer, &layout);
++	const bool haveLayout = layoutRet == 0 &&
+ 				layout.numFds > 0 &&
+ 				layout.numFds <= camera3Buffer->numFds;
+ 	const int numFds = haveLayout ? layout.numFds : camera3Buffer->numFds;
+@@ -144,6 +165,7 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 		if (fd_ != -1) {
+ 			error_ = -EINVAL;
+ 			LOG(HAL, Error) << "Discontiguous planes are not supported";
++			logHandle(camera3Buffer, layoutRet, layout);
+ 			return;
+ 		}
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,11 @@
+# onyx (6.18 vendor image): MediaTek's camera HAL server cannot run on 6.18
+# (no MTK camera drivers). It stays defined but disabled; the camera APEX's
+# provider (com.android.hardware.camera.provider.onyx) registers
+# ICameraProvider/internal/0 instead. Replaces /vendor/etc/init/camerahalserver.rc.
+service camerahalserver /vendor/bin/hw/camerahalserver
+    class main
+    disabled
+    user cameraserver
+    group audio camera input drmrpc sdcard_rw system media graphics
+    ioprio rt 4
+    capabilities SYS_NICE

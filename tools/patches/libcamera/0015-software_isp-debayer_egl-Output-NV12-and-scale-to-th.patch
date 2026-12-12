@@ -1,0 +1,362 @@
+From b3427d0ec67a2af18cb306e4befe7bc2da1d890d Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 19:48:05 +0900
+Subject: [PATCH 15/16] software_isp: debayer_egl: Output NV12 and scale to the
+ output size
+
+Android camera HALs take NV12. Write it with the unpacked shader in two
+passes, Y and then UV at half size, into R8 and GR88 images of the
+output buffer. Its stride is aligned to 64 bytes (Panfrost render
+targets, minigbm), so that the HAL's buffers can be written directly.
+
+Select the output by texture coordinates: scale the whole input to the
+output, cropping its centre to the output's aspect ratio, instead of
+scaling from the bottom left corner of the input.
+---
+ include/libcamera/internal/egl.h           |   2 +-
+ src/libcamera/egl.cpp                      |   2 +-
+ src/libcamera/shaders/bayer_unpacked.frag  |  10 +-
+ src/libcamera/software_isp/debayer_egl.cpp | 123 +++++++++++++++------
+ src/libcamera/software_isp/debayer_egl.h   |   7 +-
+ 5 files changed, 109 insertions(+), 35 deletions(-)
+
+diff --git a/include/libcamera/internal/egl.h b/include/libcamera/internal/egl.h
+index 1e31d49..d4ad74a 100644
+--- a/include/libcamera/internal/egl.h
++++ b/include/libcamera/internal/egl.h
+@@ -60,7 +60,7 @@ public:
+ 	 */
+ 	eGLImage(GLint format, uint32_t width, uint32_t height, uint32_t stride, GLenum texture_unit, uint32_t texture_unit_uniform_id)
+ 		: format_(format), width_(width), height_(height), stride_(stride),
+-		  framesize_(stride * height),
++		  offset_(0), framesize_(stride * height),
+ 		  texture_unit_uniform_id_(texture_unit_uniform_id),
+ 		  texture_unit_(texture_unit)
+ 	{
+diff --git a/src/libcamera/egl.cpp b/src/libcamera/egl.cpp
+index 1836afc..1bd79d6 100644
+--- a/src/libcamera/egl.cpp
++++ b/src/libcamera/egl.cpp
+@@ -196,7 +196,7 @@ int eGL::createDMABufTexture2D(eGLImage &eglImage, int fd, bool output)
+ 		EGL_HEIGHT, (EGLint)eglImage.height_,
+ 		EGL_LINUX_DRM_FOURCC_EXT, drm_format,
+ 		EGL_DMA_BUF_PLANE0_FD_EXT, fd,
+-		EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
++		EGL_DMA_BUF_PLANE0_OFFSET_EXT, (EGLint)eglImage.offset_,
+ 		EGL_DMA_BUF_PLANE0_PITCH_EXT, (EGLint)eglImage.stride_,
+ 		EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, 0,
+ 		EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, 0,
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index 901fa48..b4c955f 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -28,6 +28,7 @@ uniform vec3            awb;
+ uniform mat3            ccm;
+ uniform vec3            blacklevel;
+ uniform float           gamma;
++uniform float       yuv_plane;
+ uniform float           contrastExp;
+ 
+ float apply_contrast(float value)
+@@ -155,7 +156,14 @@ void main(void) {
+     /* Apply gamma after colour correction */
+     rgb = pow(rgb, vec3(gamma));
+ 
+-#if defined (SWAP_BLUE)
++#if defined (YUV_OUTPUT)
++    /* NV12, full range BT.601 as debayer_cpu: Y, or U,V (byte 0, 1) */
++    if (yuv_plane < 0.5)
++        gl_FragColor = vec4(dot(rgb, vec3(0.299, 0.587, 0.114)), 0.0, 0.0, 1.0);
++    else
++        gl_FragColor = vec4(dot(rgb, vec3(-0.168736, -0.331264, 0.5)) + 0.5,
++                            dot(rgb, vec3(0.5, -0.418688, -0.081312)) + 0.5, 0.0, 1.0);
++#elif defined (SWAP_BLUE)
+     gl_FragColor = vec4(rgb.bgr, 1.0);
+ #else
+     gl_FragColor = vec4(rgb, 1.0);
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index aa6c611..9640727 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -60,13 +60,17 @@ int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ 						   formats::XBGR8888,
+ 						   formats::ABGR8888 };
+ 
++	/* The unpacked shader (bayer_unpacked.frag) can also write NV12. */
++	std::vector<PixelFormat> unpackedOutputFormats = outputFormats;
++	unpackedOutputFormats.push_back(formats::NV12);
++
+ 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::None &&
+ 	    isStandardBayerOrder(bayerFormat.order)) {
+ 		config.bpp = (bayerFormat.bitDepth + 7) & ~7;
+ 		config.patternSize.width = 2;
+ 		config.patternSize.height = 2;
+-		config.outputFormats = outputFormats;
++		config.outputFormats = unpackedOutputFormats;
+ 		return 0;
+ 	}
+ 
+@@ -77,7 +81,7 @@ int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ 		config.bpp = 16;
+ 		config.patternSize.width = 2;
+ 		config.patternSize.height = 2;
+-		config.outputFormats = outputFormats;
++		config.outputFormats = unpackedOutputFormats;
+ 		return 0;
+ 	}
+ 
+@@ -115,6 +119,11 @@ int DebayerEGL::getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &c
+ 		return 0;
+ 	}
+ 
++	if (outputFormat == formats::NV12) {
++		config.bpp = 8;
++		return 0;
++	}
++
+ 	LOG(Debayer, Info)
+ 		<< "Unsupported output format " << outputFormat;
+ 
+@@ -138,6 +147,7 @@ int DebayerEGL::getShaderVariableLocations(void)
+ 	textureUniformStrideFactor_ = glGetUniformLocation(programId_, "stride_factor");
+ 	textureUniformBayerFirstRed_ = glGetUniformLocation(programId_, "tex_bayer_first_red");
+ 	textureUniformProjMatrix_ = glGetUniformLocation(programId_, "proj_matrix");
++	yuvPlaneUniform_ = glGetUniformLocation(programId_, "yuv_plane");
+ 
+ 	LOG(Debayer, Debug) << "vertexIn " << attributeVertex_ << " textureIn " << attributeTexture_
+ 			    << " tex_y " << textureUniformBayerDataIn_
+@@ -179,6 +189,9 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
+ 	case formats::XBGR8888:
+ 		egl_.pushEnv(shaderEnv, "#define SWAP_BLUE");
+ 		break;
++	case formats::NV12:
++		egl_.pushEnv(shaderEnv, "#define YUV_OUTPUT");
++		break;
+ 	default:
+ 		LOG(Debayer, Error) << "Unsupported output format";
+ 		return -EINVAL;
+@@ -354,6 +367,11 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
+ 	}
+ 
+ 	outputPixelFormat_ = outputCfg.pixelFormat;
++	yuvOutput_ = outputPixelFormat_ == formats::NV12;
++	if (yuvOutput_ && inputConfig_.bpp != 8 && inputConfig_.bpp != 16) {
++		LOG(Debayer, Error) << "NV12 needs an unpacked Bayer input";
++		return -EINVAL;
++	}
+ 	outputSize_ = outputCfg.size;
+ 	nativeOutputSize_ = outSizeRange.max;
+ 
+@@ -404,6 +422,15 @@ DebayerEGL::strideAndFrameSize(const PixelFormat &outputFormat, const Size &size
+ 	if (getOutputConfig(outputFormat, config) != 0)
+ 		return std::make_tuple(0, 0);
+ 
++	if (outputFormat == formats::NV12) {
++		/*
++		 * 64 bytes, as Panfrost's render targets and minigbm's buffers,
++		 * so that buffers of the Android HAL can be written directly.
++		 */
++		unsigned int stride = libcamera::utils::alignUp(size.width, 64);
++		return std::make_tuple(stride, stride * (size.height + (size.height + 1) / 2));
++	}
++
+ 	/* Align stride to 256 bytes as a generic GPU memory access alignment */
+ 	unsigned int stride = libcamera::utils::alignUp(size.width * config.bpp / 8, 256);
+ 
+@@ -430,18 +457,19 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 			   1.0f / (height_ - 1) };
+ 	GLfloat Stride = (GLfloat)width_ / (shaderStridePixels_ / bytesPerPixel_);
+ 	/*
+-	 * Scale the output size from the native size the algorithm produces for
+-	 * the input size. Keep the aspect ratio and prefer cropping over black
+-	 * bars.
++	 * Scale the whole input to the output, cropping the centre of the
++	 * input to the output's aspect ratio (no black bars): the texture
++	 * coordinates select the crop and the viewport is the output.
+ 	 */
+-	GLfloat scale = std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
+-				 (GLfloat)outputSize_.height / nativeOutputSize_.height);
+-	GLfloat trans = -(1.0f - scale);
++	GLfloat cropW = std::min<GLfloat>(width_, (GLfloat)height_ * outputSize_.width / outputSize_.height);
++	GLfloat cropH = std::min<GLfloat>(height_, (GLfloat)width_ * outputSize_.height / outputSize_.width);
++	GLfloat u0 = (width_ - cropW) / 2 / width_, u1 = 1.0f - u0;
++	GLfloat v0 = (height_ - cropH) / 2 / height_, v1 = 1.0f - v0;
+ 	GLfloat projMatrix[] = {
+-		scale, 0, 0, 0,
+-		0, scale, 0, 0,
++		1, 0, 0, 0,
++		0, 1, 0, 0,
+ 		0, 0, 1, 0,
+-		trans, trans, 0, 1
++		0, 0, 0, 1
+ 	};
+ 	/* Static const coordinates */
+ 	static const GLfloat vcoordinates[4][2] = {
+@@ -450,12 +478,11 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 		{ +1.0f, +1.0f },
+ 		{ +1.0f, -1.0f },
+ 	};
+-	static const GLfloat tcoordinates[4][2] = {
+-		{ 0.0f, 0.0f },
+-		{ 0.0f, 1.0f },
+-		{ 1.0f, 1.0f },
+-		{ 1.0f, 0.0f },
+-	};
++	/* Kept until glDrawArrays(), which reads the client-side array. */
++	tcoordinates_[0][0] = u0; tcoordinates_[0][1] = v0;
++	tcoordinates_[1][0] = u0; tcoordinates_[1][1] = v1;
++	tcoordinates_[2][0] = u1; tcoordinates_[2][1] = v1;
++	tcoordinates_[3][0] = u1; tcoordinates_[3][1] = v0;
+ 
+ 	/* vertexIn - bayer_8.vert */
+ 	glEnableVertexAttribArray(attributeVertex_);
+@@ -465,7 +492,7 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	/* textureIn - bayer_8.vert */
+ 	glEnableVertexAttribArray(attributeTexture_);
+ 	glVertexAttribPointer(attributeTexture_, 2, GL_FLOAT, GL_TRUE,
+-			      2 * sizeof(GLfloat), tcoordinates);
++			      2 * sizeof(GLfloat), tcoordinates_);
+ 
+ 	/*
+ 	 * Set the sampler2D to the respective texture unit for each texutre
+@@ -581,13 +608,15 @@ eGLImage *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input, std::optiona
+ 	return eglImageIn;
+ }
+ 
+-eGLImage *DebayerEGL::getCachedOutputFrameBuffer(FrameBuffer *output)
++eGLImage *DebayerEGL::getCachedOutputFrameBuffer(FrameBuffer *output, bool uv)
+ {
+-	const SharedFD &fd = output->planes()[0].fd;
++	auto &cache = uv ? eglImageOutUVCache_ : eglImageOutCache_;
++	const FrameBuffer::Plane &plane = output->planes()[uv && output->planes().size() > 1 ? 1 : 0];
++	const SharedFD &fd = plane.fd;
+ 	bool cache_miss = true;
+ 	eGLImage *eglImageOut;
+ 
+-	for (auto &[ifd, img] : eglImageOutCache_) {
++	for (auto &[ifd, img] : cache) {
+ 		if (ifd == fd) {
+ 			eglImageOut = img.get();
+ 			cache_miss = false;
+@@ -596,17 +625,34 @@ eGLImage *DebayerEGL::getCachedOutputFrameBuffer(FrameBuffer *output)
+ 	}
+ 
+ 	if (cache_miss) {
+-		if (eglImageOutCache_.size() >= outputBufferCount_) {
+-			eglImageOutCache_.pop_front();
++		if (cache.size() >= outputBufferCount_) {
++			cache.pop_front();
+ 			LOG(Debayer, Debug) << "Output cache " << outputBufferCount_ << " exceeded evicted entry";
+ 		}
+ 
+-		eglImageOutCache_.emplace_back(fd, std::make_unique<eGLImage>(GL_RGBA, outputSize_.width,
+-									      outputSize_.height, outputConfig_.stride, GL_TEXTURE1, 1));
+-		eglImageOut = eglImageOutCache_.back().second.get();
++		std::unique_ptr<eGLImage> image;
++		if (!yuvOutput_) {
++			image = std::make_unique<eGLImage>(GL_RGBA, outputSize_.width, outputSize_.height,
++							   outputConfig_.stride, GL_TEXTURE1, 1);
++		} else if (!uv) {
++			/* Y: one byte per pixel */
++			image = std::make_unique<eGLImage>(GL_RED, outputSize_.width, outputSize_.height,
++							   outputConfig_.stride, GL_TEXTURE1, 1);
++			image->offset_ = plane.offset;
++		} else {
++			/* UV: one U,V byte pair per 2x2 pixels, after Y if one plane */
++			image = std::make_unique<eGLImage>(GL_RG, (outputSize_.width + 1) / 2,
++							   (outputSize_.height + 1) / 2,
++							   outputConfig_.stride, GL_TEXTURE2, 2);
++			image->offset_ = output->planes().size() > 1
++						 ? plane.offset
++						 : plane.offset + outputConfig_.stride * outputSize_.height;
++		}
++		cache.emplace_back(fd, std::move(image));
++		eglImageOut = cache.back().second.get();
+ 
+-		if (egl_.createOutputDMABufTexture2D(*eglImageOut, output->planes()[0].fd.get())) {
+-			eglImageOutCache_.pop_back();
++		if (egl_.createOutputDMABufTexture2D(*eglImageOut, fd.get())) {
++			cache.pop_back();
+ 			return nullptr;
+ 		}
+ 	}
+@@ -625,17 +671,30 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
+ 	eglImageIn = getCachedInputFrameBuffer(input, inMapped, inDmaSyncer);
+ 	if (!eglImageIn)
+ 		return -ENOMEM;
+-	eglImageOut = getCachedOutputFrameBuffer(output);
++	eglImageOut = getCachedOutputFrameBuffer(output, false);
+ 	if (!eglImageOut)
+ 		return -ENOMEM;
+ 
+ 	egl_.attachTextureToFBO(*eglImageOut);
+ 	setShaderVariableValues(*eglImageIn, params);
+ 
+-	glViewport(0, 0, width_, height_);
++	glUniform1f(yuvPlaneUniform_, 0.0f);
++	glViewport(0, 0, eglImageOut->width_, eglImageOut->height_);
+ 	glClear(GL_COLOR_BUFFER_BIT);
+ 	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
+ 
++	if (yuvOutput_) {
++		/* Second pass at half the size: the UV plane */
++		eGLImage *eglImageUV = getCachedOutputFrameBuffer(output, true);
++		if (!eglImageUV)
++			return -ENOMEM;
++
++		egl_.attachTextureToFBO(*eglImageUV);
++		glUniform1f(yuvPlaneUniform_, 1.0f);
++		glViewport(0, 0, eglImageUV->width_, eglImageUV->height_);
++		glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
++	}
++
+ 	GLenum err = glGetError();
+ 	if (err != GL_NO_ERROR) {
+ 		LOG(eGL, Error) << "Drawing scene fail " << err;
+@@ -665,7 +724,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		goto error;
+ 	}
+ 
+-	metadata.planes()[0].bytesused = output->planes()[0].length;
++	for (unsigned int i = 0; i < metadata.planes().size(); i++)
++		metadata.planes()[i].bytesused = output->planes()[i].length;
+ 
+ 	/* Calculate stats for the whole frame */
+ 	if (frame % SwStatsCpu::kStatPerNumFrames) {
+@@ -719,6 +779,7 @@ int DebayerEGL::start()
+ void DebayerEGL::stop()
+ {
+ 	eglImageOutCache_.clear();
++	eglImageOutUVCache_.clear();
+ 	eglImageInCache_.clear();
+ 
+ 	if (programId_)
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index d6223f3..f64850b 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -70,7 +70,7 @@ private:
+ 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
+ 
+ 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
+-	eGLImage *getCachedOutputFrameBuffer(FrameBuffer *output);
++	eGLImage *getCachedOutputFrameBuffer(FrameBuffer *output, bool uv);
+ 
+ 	/* Shader program identifiers */
+ 	GLuint vertexShaderId_ = 0;
+@@ -80,6 +80,11 @@ private:
+ 	/* Pointer to object representing input texture */
+ 	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageInCache_;
+ 	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageOutCache_;
++	/* The UV plane of NV12 output buffers */
++	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageOutUVCache_;
++	bool yuvOutput_ = false;
++	GLint yuvPlaneUniform_ = -1;
++	GLfloat tcoordinates_[4][2];
+ 	unsigned int inputBufferCount_;
+ 	unsigned int outputBufferCount_;
+ 
+-- 
+2.56.0
+

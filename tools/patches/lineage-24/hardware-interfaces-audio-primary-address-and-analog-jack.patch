@@ -1,0 +1,60 @@
+diff --git a/audio/aidl/default/ModulePrimary.cpp b/audio/aidl/default/ModulePrimary.cpp
+index 9e4e9e7..79b82c1 100644
+--- a/audio/aidl/default/ModulePrimary.cpp
++++ b/audio/aidl/default/ModulePrimary.cpp
+@@ -55,6 +55,22 @@ ndk::ScopedAStatus ModulePrimary::getTelephony(std::shared_ptr<ITelephony>* _aid
+     return ndk::ScopedAStatus::ok();
+ }
+ 
++ndk::ScopedAStatus ModulePrimary::populateConnectedDevicePort(
++        ::aidl::android::media::audio::common::AudioPort* audioPort, int32_t nextPortId) {
++    using ::aidl::android::media::audio::common::AudioDeviceDescription;
++    using ::aidl::android::media::audio::common::AudioPortExt;
++    // Analog wired headphones and headsets play through the same ALSA device
++    // as the speaker, so there is nothing to probe: the connected port keeps
++    // its dynamic profiles and the mix ports their static ones (case 2 in
++    // Module::connectExternalDevice).
++    if (audioPort->ext.getTag() == AudioPortExt::device &&
++        audioPort->ext.get<AudioPortExt::device>().device.type.connection ==
++                AudioDeviceDescription::CONNECTION_ANALOG) {
++        return ndk::ScopedAStatus::ok();
++    }
++    return Module::populateConnectedDevicePort(audioPort, nextPortId);
++}
++
+ ndk::ScopedAStatus ModulePrimary::calculateBufferSizeFrames(
+         const ::aidl::android::media::audio::common::AudioFormatDescription& format,
+         const ::aidl::android::media::audio::common::AudioIoFlags& flags, int32_t latencyMs,
+diff --git a/audio/aidl/default/XsdcConversion.cpp b/audio/aidl/default/XsdcConversion.cpp
+index fbda7aa..05188af 100644
+--- a/audio/aidl/default/XsdcConversion.cpp
++++ b/audio/aidl/default/XsdcConversion.cpp
+@@ -236,7 +236,12 @@ ConversionResult<AudioDevice> createAudioDevice(
+                                ? AudioDeviceAddress::make<AudioDeviceAddress::Tag::id>(
+                                          xDevicePort.getAddress())
+                                : AudioDeviceAddress{}};
+-    if (device.type.type == AudioDeviceType::IN_MICROPHONE && device.type.connection.empty()) {
++    // Keep an address that the configuration gives: StreamPrimary takes the
++    // ALSA card and device from it ("CARD_<c>_DEV_<d>").
++    if (xDevicePort.hasAddress()) {
++        // Nothing to add.
++    } else if (device.type.type == AudioDeviceType::IN_MICROPHONE &&
++               device.type.connection.empty()) {
+         device.address = "bottom";
+     } else if (device.type.type == AudioDeviceType::IN_MICROPHONE_BACK &&
+                device.type.connection.empty()) {
+diff --git a/audio/aidl/default/include/core-impl/ModulePrimary.h b/audio/aidl/default/include/core-impl/ModulePrimary.h
+index 0d2bf67..08c1db3 100644
+--- a/audio/aidl/default/include/core-impl/ModulePrimary.h
++++ b/audio/aidl/default/include/core-impl/ModulePrimary.h
+@@ -53,6 +53,10 @@ class ModulePrimary final : public Module {
+     int32_t getNominalLatencyMs(
+             const ::aidl::android::media::audio::common::AudioPortConfig& portConfig) override;
+ 
++    ndk::ScopedAStatus populateConnectedDevicePort(
++            ::aidl::android::media::audio::common::AudioPort* audioPort,
++            int32_t nextPortId) override;
++
+   private:
+     ChildInterface<ITelephony> mTelephony;
+ };

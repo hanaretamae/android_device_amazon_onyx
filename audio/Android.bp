@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// onyx (LineageOS 24): the AOSP AIDL audio HAL (hardware/interfaces/audio/aidl/
+// default) as a vendor APEX that fits the stock-sized vendor partition. The
+// stock HIDL 4.0 HAL is not loaded by Android 17's libaudiohal
+// (docs/PORTING_PLAN.md tests 331 and 337). AOSP's com.android.hardware.audio
+// is 71 MB, mostly the eraser effect's models and libtflite; this one has the
+// two services and AOSP's AIDL effect libraries without the eraser,
+// spatializer and the software stubs (audio_effects_config.xml: Equalizer,
+// BassBoost, Virtualizer and the reverbs for AudioFX, which crashes without
+// them, test 350; the visualizer, downmix, dynamics processing, loudness
+// enhancer, and echo canceller / noise suppression for calls). It keeps
+// the APEX name, so the AOSP init script's /apex/com.android.hardware.audio
+// paths apply. Configuration: audio_policy_configuration.xml.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+prebuilt_etc {
+    name: "android.hardware.audio.service-onyx.xml",
+    src: "android.hardware.audio.service-onyx.xml",
+    sub_dir: "vintf",
+    installable: false,
+}
+
+apex {
+    name: "com.android.hardware.audio.onyx",
+    manifest: "apex_manifest.json",
+    file_contexts: "file_contexts",
+    key: "com.android.hardware.key",
+    certificate: ":com.android.hardware.certificate",
+    updatable: false,
+    vendor: true,
+
+    binaries: [
+        "android.hardware.audio.service-aidl.example",
+        "android.hardware.audio.effect.service-aidl.example",
+    ],
+    native_shared_libs: [
+        "libbundleaidl",
+        "libdownmixaidl",
+        "libdynamicsprocessingaidl",
+        "libloudnessenhanceraidl",
+        "libpreprocessingaidl",
+        "libreverbaidl",
+        "libvisualizeraidl",
+    ],
+    prebuilts: [
+        "android.hardware.audio.service-aidl.example.rc",
+        "android.hardware.audio.service-onyx.xml",
+    ],
+}
+
+// The configuration that the HAL and the effect HAL read from /vendor/etc
+// (audio_policy_configuration.xml includes the volume files), and the VINTF
+// fragment for the usb module, which the APEX's own fragment does not
+// declare (servicemanager refused IModule/usb without it, test 345). All in
+// the vendor addon (onyx-vendor-addon, ../Android.bp).
+
+prebuilt_etc {
+    name: "audio_policy_configuration.xml.onyx",
+    src: "audio_policy_configuration.xml",
+    filename: "audio_policy_configuration.xml",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "audio_policy_volumes.xml.onyx",
+    src: "audio_policy_volumes.xml",
+    filename: "audio_policy_volumes.xml",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "default_volume_tables.xml.onyx",
+    src: "default_volume_tables.xml",
+    filename: "default_volume_tables.xml",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "audio_effects_config.xml.onyx",
+    src: "audio_effects_config.xml",
+    filename: "audio_effects_config.xml",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "android.hardware.audio.usb-onyx.xml",
+    src: "android.hardware.audio.usb-onyx.xml",
+    sub_dir: "vintf/manifest",
+    vendor: true,
+}

@@ -1,0 +1,287 @@
+Subject: [PATCH] V4L2Encoder: Repack NV12M input when the stride differs
+
+The MT8365 VCU encoder reads 800-pixel NV12 rows at an 800-byte pitch.
+Gralloc pads the 800-pixel screen to an 832-byte pitch for Panfrost.
+When the V4L2 queue returns a different NV12M stride from gralloc,
+populate its own MMAP input buffers with the visible Y and UV rows.
+The driver allocates these planes with the required sizeimage padding.
+Keep DMABUF input for layouts that already match.
+
+---
+diff --git a/components/EncodeComponent.cpp b/components/EncodeComponent.cpp
+index 65de283..2cd94a6 100644
+--- a/components/EncodeComponent.cpp
++++ b/components/EncodeComponent.cpp
+@@ -47,8 +47,8 @@ std::unique_ptr<VideoEncoder::InputFrame> createInputFrame(
+         fds.emplace_back(handle->data[i]);
+     }
+ 
+-    return std::make_unique<VideoEncoder::InputFrame>(std::move(fds), planes, format, index,
+-                                                      timestamp);
++    return std::make_unique<VideoEncoder::InputFrame>(block, std::move(fds), planes, format,
++                                                      index, timestamp);
+ }
+ }  // namespace
+ 
+diff --git a/components/VideoEncoder.cpp b/components/VideoEncoder.cpp
+index 8f1044b..d2ccfa5 100644
+--- a/components/VideoEncoder.cpp
++++ b/components/VideoEncoder.cpp
+@@ -6,11 +6,12 @@
+ 
+ namespace android {
+ 
+-VideoEncoder::InputFrame::InputFrame(std::vector<int>&& fds,
++VideoEncoder::InputFrame::InputFrame(const C2ConstGraphicBlock& block, std::vector<int>&& fds,
+                                      const std::vector<VideoFramePlane>& planes,
+                                      VideoPixelFormat pixelFormat, uint64_t index,
+                                      int64_t timestamp)
+-      : mFds(std::move(fds)),
++      : mBlock(block),
++        mFds(std::move(fds)),
+         mPlanes(planes),
+         mPixelFormat(pixelFormat),
+         mIndex(index),
+diff --git a/components/include/v4l2_codec2/components/VideoEncoder.h b/components/include/v4l2_codec2/components/VideoEncoder.h
+index eeb63c2..691d6be 100644
+--- a/components/include/v4l2_codec2/components/VideoEncoder.h
++++ b/components/include/v4l2_codec2/components/VideoEncoder.h
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <vector>
+ 
++#include <C2Buffer.h>
+ #include <base/callback.h>
+ #include <ui/Size.h>
+ 
+@@ -30,16 +31,15 @@ public:
+     // The peak bitrate in function of the target bitrate, used when the bitrate mode is VBR.
+     static constexpr uint32_t kPeakBitrateMultiplier = 2u;
+ 
+-    // The InputFrame class can be used to store raw video frames.
+-    // Note: The InputFrame does not take ownership of the data. The file descriptor is not
+-    //       duplicated and the caller is responsible for keeping the data alive until the buffer
+-    //       is returned by an InputBufferDoneCB() call.
++    // The graphic block keeps the input data and its handles alive until encoding finishes.
+     class InputFrame {
+     public:
+-        InputFrame(std::vector<int>&& fds, const std::vector<VideoFramePlane>& planes,
++        InputFrame(const C2ConstGraphicBlock& block, std::vector<int>&& fds,
++                   const std::vector<VideoFramePlane>& planes,
+                    VideoPixelFormat pixelFormat, uint64_t index, int64_t timestamp);
+         ~InputFrame() = default;
+ 
++        const C2ConstGraphicBlock& block() const { return mBlock; }
+         const std::vector<int>& fds() const { return mFds; }
+         const std::vector<VideoFramePlane>& planes() const { return mPlanes; }
+         VideoPixelFormat pixelFormat() const { return mPixelFormat; }
+@@ -47,6 +47,7 @@ public:
+         int64_t timestamp() const { return mTimestamp; }
+ 
+     private:
++        const C2ConstGraphicBlock mBlock;
+         const std::vector<int> mFds;
+         std::vector<VideoFramePlane> mPlanes;
+         VideoPixelFormat mPixelFormat;
+diff --git a/v4l2/V4L2Encoder.cpp b/v4l2/V4L2Encoder.cpp
+index 730827c..1f34350 100644
+--- a/v4l2/V4L2Encoder.cpp
++++ b/v4l2/V4L2Encoder.cpp
+@@ -8,6 +8,7 @@
+ #include <v4l2_codec2/v4l2/V4L2Encoder.h>
+ 
+ #include <stdint.h>
++#include <cstring>
+ #include <optional>
+ #include <vector>
+ 
+@@ -503,6 +504,15 @@ bool V4L2Encoder::configureInputFormat(VideoPixelFormat inputFormat, uint32_t st
+         return false;
+     }
+ 
++    // The MediaTek VCU encoder can require a tighter stride than the gralloc buffer.
++    // Use the driver's own buffers when NV12M input needs to be repacked.
++    mCopyInput = format->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_NV12M &&
++                 mInputLayout->mPlanes[0].mStride != stride;
++    if (mCopyInput) {
++        ALOGI("Copying NV12M input from gralloc stride %u to V4L2 stride %u", stride,
++              mInputLayout->mPlanes[0].mStride);
++    }
++
+     // Calculate the input coded size from the format.
+     // TODO(dstaessens): How is this different from mInputLayout->coded_size()?
+     mInputCodedSize = V4L2Device::allocatedSizeFromV4L2Format(*format);
+@@ -748,8 +758,6 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
+     ALOG_ASSERT(mInputLayout->mFormat == frame->pixelFormat());
+     ALOG_ASSERT(mInputLayout->mPlanes.size() == frame->planes().size());
+ 
+-    auto format = frame->pixelFormat();
+-    auto& planes = frame->planes();
+     auto index = frame->index();
+     auto timestamp = frame->timestamp();
+ 
+@@ -767,7 +775,28 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
+              .tv_usec = static_cast<time_t>(timestamp % ::base::Time::kMicrosecondsPerSecond)});
+     size_t bufferId = buffer->bufferId();
+ 
+-    std::vector<int> fds = frame->fds();
++    bool queued = mCopyInput ? queueInputMMap(std::move(*buffer), *frame)
++                             : queueInputDMABuf(std::move(*buffer), *frame);
++    if (!queued) {
++        ALOGE("Failed to queue encoder input buffer");
++        onError();
++        return false;
++    }
++
++    ALOGV("Queued buffer in input queue (index: %" PRId64 ", timestamp: %" PRId64
++          ", bufferId: %zu)",
++          index, timestamp, bufferId);
++
++    ALOG_ASSERT(!mInputBuffers[bufferId]);
++    mInputBuffers[bufferId] = std::move(frame);
++
++    return true;
++}
++
++bool V4L2Encoder::queueInputDMABuf(V4L2WritableBufferRef buffer, const InputFrame& frame) {
++    const auto format = frame.pixelFormat();
++    const auto& planes = frame.planes();
++    std::vector<int> fds = frame.fds();
+     if (mInputLayout->mMultiPlanar) {
+         // If the input format is multi-planar, then we need to submit one memory plane per color
+         // plane of our input frames.
+@@ -778,11 +807,11 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
+             // TODO(crbug.com/901264): The way to pass an offset within a DMA-buf is not defined
+             // in V4L2 specification, so we abuse data_offset for now. Fix it when we have the
+             // right interface, including any necessary validation and potential alignment.
+-            buffer->setPlaneDataOffset(i, planes[i].mOffset);
++            buffer.setPlaneDataOffset(i, planes[i].mOffset);
+             bytesUsed += planes[i].mOffset;
+             // Workaround: filling length should not be needed. This is a bug of videobuf2 library.
+-            buffer->setPlaneSize(i, mInputLayout->mPlanes[i].mSize + planes[i].mOffset);
+-            buffer->setPlaneBytesUsed(i, bytesUsed);
++            buffer.setPlaneSize(i, mInputLayout->mPlanes[i].mSize + planes[i].mOffset);
++            buffer.setPlaneBytesUsed(i, bytesUsed);
+         }
+     } else {
+         ALOG_ASSERT(!planes.empty());
+@@ -793,30 +822,66 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
+         // TODO(crbug.com/901264): The way to pass an offset within a DMA-buf is not defined
+         // in V4L2 specification, so we abuse data_offset for now. Fix it when we have the
+         // right interface, including any necessary validation and potential alignment.
+-        buffer->setPlaneDataOffset(0, planes[0].mOffset);
++        buffer.setPlaneDataOffset(0, planes[0].mOffset);
+         bytesUsed += planes[0].mOffset;
+         // Workaround: filling length should not be needed. This is a bug of videobuf2 library.
+-        buffer->setPlaneSize(0, bytesUsed);
+-        buffer->setPlaneBytesUsed(0, bytesUsed);
++        buffer.setPlaneSize(0, bytesUsed);
++        buffer.setPlaneBytesUsed(0, bytesUsed);
+         // We only have one memory plane so we shall submit only one FD. The others are duplicates
+         // of the first one anyway.
+         fds.resize(1);
+     }
+ 
+-    if (!std::move(*buffer).queueDMABuf(fds)) {
+-        ALOGE("Failed to queue input buffer using QueueDMABuf");
+-        onError();
++    return std::move(buffer).queueDMABuf(fds);
++}
++
++bool V4L2Encoder::queueInputMMap(V4L2WritableBufferRef buffer, const InputFrame& frame) {
++    const C2GraphicView view = frame.block().map().get();
++    const size_t width = mVisibleSize.width;
++    const size_t height = mVisibleSize.height;
++    if (view.error() != C2_OK || view.width() < width || view.height() < height ||
++        width % 2 || height % 2) {
++        ALOGE("Cannot map the NV12 input frame at the configured size");
+         return false;
+     }
+ 
+-    ALOGV("Queued buffer in input queue (index: %" PRId64 ", timestamp: %" PRId64
+-          ", bufferId: %zu)",
+-          index, timestamp, bufferId);
++    const C2PlanarLayout& layout = view.layout();
++    const auto* const* data = view.data();
++    constexpr size_t y = C2PlanarLayout::PLANE_Y;
++    constexpr size_t u = C2PlanarLayout::PLANE_U;
++    constexpr size_t v = C2PlanarLayout::PLANE_V;
++    if (layout.type != C2PlanarLayout::TYPE_YUV || layout.rootPlanes != 2 ||
++        !data[y] || !data[u] || data[v] != data[u] + 1 ||
++        layout.planes[y].colInc != 1 || layout.planes[u].colInc != 2) {
++        ALOGE("Mapped input has an unexpected NV12 layout");
++        return false;
++    }
+ 
+-    ALOG_ASSERT(!mInputBuffers[bufferId]);
+-    mInputBuffers[bufferId] = std::move(frame);
++    for (size_t plane = 0; plane < 2; ++plane) {
++        const size_t inputPlane = plane == 0 ? y : u;
++        const size_t rows = plane == 0 ? height : height / 2;
++        const size_t codedRows = plane == 0 ? mInputLayout->mCodedSize.height
++                                            : mInputLayout->mCodedSize.height / 2;
++        const int srcStride = layout.planes[inputPlane].rowInc;
++        const size_t dstStride = mInputLayout->mPlanes[plane].mStride;
++        const size_t bytesUsed = dstStride * codedRows;
++        auto* dst = static_cast<uint8_t*>(buffer.getPlaneMapping(plane));
++        if (!dst || srcStride < 0 || static_cast<size_t>(srcStride) < width ||
++            dstStride < width || codedRows < rows || bytesUsed > buffer.getPlaneSize(plane)) {
++            ALOGE("Invalid NV12 layout for encoder plane %zu", plane);
++            return false;
++        }
++        const uint8_t* src = data[inputPlane];
++        if (dstStride != width || codedRows != rows) {
++            std::memset(dst, plane == 0 ? 16 : 128, bytesUsed);
++        }
++        for (size_t row = 0; row < rows; ++row) {
++            std::memcpy(dst + row * dstStride, src + row * srcStride, width);
++        }
++        buffer.setPlaneBytesUsed(plane, bytesUsed);
++    }
+ 
+-    return true;
++    return std::move(buffer).queueMMap();
+ }
+ 
+ bool V4L2Encoder::enqueueOutputBuffer() {
+@@ -1011,9 +1076,8 @@ bool V4L2Encoder::createInputBuffers() {
+     ALOG_ASSERT(!mInputQueue->isStreaming());
+     ALOG_ASSERT(mInputBuffers.empty());
+ 
+-    // No memory is allocated here, we just generate a list of buffers on the input queue, which
+-    // will hold memory handles to the real buffers.
+-    if (mInputQueue->allocateBuffers(kInputBufferCount, V4L2_MEMORY_DMABUF) < kInputBufferCount) {
++    const auto memory = mCopyInput ? V4L2_MEMORY_MMAP : V4L2_MEMORY_DMABUF;
++    if (mInputQueue->allocateBuffers(kInputBufferCount, memory) < kInputBufferCount) {
+         ALOGE("Failed to create V4L2 input buffers.");
+         return false;
+     }
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
+index d1eb656..1389c3e 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
+@@ -22,6 +22,7 @@ namespace android {
+ 
+ struct BitstreamBuffer;
+ struct VideoFramePlane;
++class V4L2WritableBufferRef;
+ class V4L2Device;
+ class V4L2Queue;
+ 
+@@ -116,6 +117,8 @@ private:
+     // Enqueue an input buffer to be encoded on the device input queue. Returns whether the
+     // operation was successful.
+     bool enqueueInputBuffer(std::unique_ptr<InputFrame> frame);
++    bool queueInputDMABuf(V4L2WritableBufferRef buffer, const InputFrame& frame);
++    bool queueInputMMap(V4L2WritableBufferRef buffer, const InputFrame& frame);
+     // Enqueue an output buffer to store the encoded bitstream on the device output queue. Returns
+     // whether the operation was successful.
+     bool enqueueOutputBuffer();
+@@ -152,6 +155,7 @@ private:
+     ui::Size mInputCodedSize;
+     // The input layout configured on the V4L2 device.
+     std::optional<VideoFrameLayout> mInputLayout;
++    bool mCopyInput = false;
+     // Required output buffer byte size.
+     uint32_t mOutputBufferSize = 0;
+ 

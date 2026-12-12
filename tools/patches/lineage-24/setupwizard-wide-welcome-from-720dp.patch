@@ -1,0 +1,11 @@
+SetupWizard: use the wide welcome layout from 720 dp
+
+onyx (800x1280, 213 dpi) is 600 dp wide in portrait, where the wide layout
+puts the logo and "Welcome to LineageOS" in the bottom left corner. From
+720 dp it applies only in landscape (961 dp); portrait gets the phone layout
+(logo in the middle, title below it). Apply in packages/apps/SetupWizard.
+
+diff --git a/app/src/main/res/layout-w600dp/welcome_activity.xml b/app/src/main/res/layout-w720dp/welcome_activity.xml
+similarity index 100%
+rename from app/src/main/res/layout-w600dp/welcome_activity.xml
+rename to app/src/main/res/layout-w720dp/welcome_activity.xml
