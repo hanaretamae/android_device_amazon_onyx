@@ -1,16 +1,16 @@
 # Sourced by init (PID 1) when the image carries it (ONYX_HANDOVER in
 # tools/mkbootimg-onyx-6.18.sh): hands the boot over to Android's init on the
 # system partition, as LK's normal boot does (skip_initramfs, system as root).
-# Returns to init (busybox, ACM shell)
-# instead when misc holds a bootloader message, so that a reboot to recovery
-# requested by Android cannot loop through this image.
+# Returns to init instead when misc holds a bootloader message, so that a
+# reboot to recovery requested by Android cannot loop through this image.
+# Test images also carry /handover-test (tools/mkbootimg-onyx-6.18.sh), which
+# adds the test-only parts; release images do not.
 log "handover: start"
-misc= sys= addon=
+misc= sys=
 for p in /sys/class/block/mmcblk0p*; do
 	case "$(grep PARTNAME "$p/uevent" | cut -d= -f2)" in
 	misc) misc=/dev/${p##*/} ;;
 	system) sys=/dev/${p##*/} ;;
-	metadata) addon=/dev/${p##*/} ;;
 	esac
 done
 bcb=$(dd if="$misc" bs=32 count=1 2>/dev/null | tr -d '\000')
@@ -57,21 +57,6 @@ EOF
 	fi
 fi
 
-# Trials that must not boot 4.14 after this run carry onyx/fastboot-on-reset
-# among the overlay files. Set the bit that 0084 sets for "reboot bootloader"
-# (WDT_NONRST_REG2 bit 2, kept over any watchdog reset) now, so that LK
-# stops in fastboot after whatever ends the run: a reboot, the deadline or the
-# hardware watchdog after a hang. A 4.14 boot in between would overwrite the
-# 6.18 console in ramoops (test 327 and 328). LK clears the bit when it acts
-# on it (tests 323 to 328).
-fastboot_on_reset() { # <overlay dir or empty>
-	[ -n "$1" ] && [ -f "$1/onyx/fastboot-on-reset" ] || return 0
-	r=$(devmem 0x10007024 32) || return 0
-	devmem 0x10007024 32 $((r | 4))
-	log "handover: fastboot after the next reset (WDT_NONRST_REG2 $r -> $(devmem 0x10007024 32))"
-}
-fastboot_on_reset "$ovl"
-
 # The TEE generates keys with the TRNG that the kernel's mtk-rng also drives.
 # 4.14's mtk-rng has no runtime PM and keeps ifr_trng on; 6.18's gates the
 # clock 100 ms after each read. Keymaster's GenerateKey then stayed in the
@@ -86,26 +71,10 @@ keep_trng_on() { # <sysfs bus devices dir>
 }
 keep_trng_on /sys/bus/platform/devices
 
-# The files G3 adds to the stock vendor (G3-u Step 0b), an EROFS image
-# on the otherwise unused metadata partition (tools/make-onyx-vendor-addon.py;
-# erofs.ko from ONYX_MODULES). Mounted here, outside Android's root, and laid
-# over /vendor below, as AOSP's fs_mgr_vendor_overlay lays
-# /system/vendor_overlay/<version>/<dir> over /vendor/<dir>, but on /vendor
-# itself: the stock vendor has no lib64 or apex directory. Sets $vendor_addon.
-# A partition without EROFS (zeros on LineageOS 20 and stock) is left alone.
-mount_vendor_addon() { # <block device or empty> <mount point>
-	vendor_addon=
-	[ -n "$1" ] || return 0
-	mkdir -p "$2"
-	if mount -t erofs -o ro "$1" "$2" 2>/dev/null; then
-		vendor_addon=$2
-		log "handover: vendor addon from $1: $(cd "$2" && find . -type f | wc -l) files"
-	else
-		rmdir "$2" 2>/dev/null
-		log "handover: no vendor addon on $1"
-	fi
-}
-mount_vendor_addon "$addon" /onyx-vendor-addon
+# The files G3 adds to the stock vendor (G3-u Step 0b), an EROFS image on
+# the metadata partition, are laid over /vendor by Android's first stage init
+# from the fstab (device/amazon/onyx-g3/rootdir/etc/fstab.mt8168), with
+# erofs.ko and overlay.ko loaded here (ONYX_MODULES).
 
 mkdir -p /newroot
 if ! mount -t ext4 -o ro "$sys" /newroot; then
@@ -143,46 +112,7 @@ fi
 # Like switch_root, but without deleting the ramdisk: the processes started
 # above keep the ramdisk as their root (and its /proc, /sys and /dev), so
 # they can go on running busybox while Android runs on the system partition.
-(
-	logcat_at="30 45 60 75 90 105 120 135" logcat_last=
-	# Keep Android's writes to /dev/kmsg (bpfloader, the logcat copies
-	# below) from being rate-limited away.
-	echo on > /proc/sys/kernel/printk_devkmsg
-	while :; do
-		# Android's first stage mounts vendor about 2 s after the chroot,
-		# and its second stage gives init its own mount namespace about 7 s
-		# later (test 165); lay the vendor addon over it in between, while
-		# init still shares this namespace, so that the new one starts with it.
-		if [ -n "$vendor_addon" ] && [ -d /proc/1/root/vendor/lib/hw ]; then
-			if mount -t overlay onyx-vendor-addon -o "lowerdir=$vendor_addon:/proc/1/root/vendor" /proc/1/root/vendor; then
-				log "handover: vendor addon on /vendor: $(ls /proc/1/root/vendor/apex 2>/dev/null | tr '\n' ' ')"
-			else
-				log "handover: cannot lay the vendor addon over /vendor"
-			fi
-			vendor_addon=
-		fi
-		# Copy Android's log to the kernel log (and so to
-		# early-log's area) at fixed uptimes: logd keeps it only in memory.
-		# Each copy starts at the last line of the previous one, without
-		# SELinux denials (permissive) and known crash loops of the stock
-		# vendor. logcat runs from Android's root.
-		up=$(cut -d. -f1 /proc/uptime)
-		for t in $logcat_at; do
-			[ "$up" -ge "$t" ] || continue
-			logcat_at=$(echo "$logcat_at" | sed "s/\b$t\b//")
-			chroot /proc/1/root /system/bin/logcat -d -v threadtime \
-				${logcat_last:+-T "$logcat_last"} -b crash,main,system 2>&1 |
-				grep -v -E 'avc: |failed to prepare a new message queue|vpud|audio|F DEBUG   :  +(#|r[0-9]|ip|sp)|wmt_loader|wmt_launcher|charge_logger|MTK_FG|NativeTombstoneManager|crash_dump32|tombstoned' |
-				tail -n 1500 > /tmp/logcat.txt
-			while IFS= read -r line; do
-				echo "onyx-logcat@$t: $line" > /dev/kmsg
-			done < /tmp/logcat.txt
-			last=$(grep -E '^[0-9]{2}-[0-9]{2} ' /tmp/logcat.txt | tail -n 1 | cut -c1-18)
-			[ -z "$last" ] || logcat_last=$last
-		done
-		sleep 1 || break
-	done
-) &
+if [ -f /handover-test ]; then . /handover-test; fi
 log "handover: chroot to $sys $android_init"
 cd /newroot
 if ! mount --move . /; then

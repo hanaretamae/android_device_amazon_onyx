@@ -42,7 +42,10 @@ entry.
    (busybox: `nix build github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33#pkgsCross.aarch64-multiplatform.pkgsStatic.busybox`,
    `bin/busybox`; its source is published with each release).
 4. `lunch lineage_onyx_g3 cp2a userdebug`, then
-   `m target-files-package otatools`.
+   `m target-files-package otatools`. Leave `ONYX_G3_TEST_BUILD` and
+   `ONYX_G3_RELEASE_CHECK` unset for a release build (adb off and
+   authorized, SELinux enforcing); they make the development test builds
+   (`lineage_onyx_g3.mk`).
 5. Optional: `tools/make-onyx-g3-variant-target-files.py <in.zip> <out.zip> <security patch> <seconds>`
    sets the security patch level and moves the build date (recovery refuses
    a package with an older date or a lower patch level than the installed one).

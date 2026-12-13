@@ -29,8 +29,9 @@ the platform build packages it. This lays out, in <dest> (for the LineageOS
                                handover scripts, the modules of
                                configs/onyx-6.18-ramdisk-modules.txt), as
                                tools/mkbootimg-onyx-6.18.sh lays it out with
-                               ONYX_HANDOVER=1 (ONYX_HANDOVER_SECONDS, default
-                               900, as in test 397)
+                               ONYX_HANDOVER=1 ONYX_RELEASE=1: the release
+                               init and handover, without the test parts
+                               (no watchdog deadline, shell or autotest)
   overlay/                     the files of handover's overlay blob but the
                                first stage init (make-onyx-conn-overlay.py,
                                G3); device/amazon/onyx-g3/boot/make-onyx-g3-boot.py packs the blob
@@ -149,11 +150,12 @@ def main():
     for name, rel in VENDOR_MODULES.items():
         subprocess.run([strip, "--strip-debug", "-o", dest / "vendor-modules" / f"{name}.ko",
                         conn / rel], check=True)
-    env = dict(os.environ, ONYX_HANDOVER="1", ONYX_KERNEL_BLOB=str(dest / "kernel"),
-               ONYX_HANDOVER_SECONDS=os.environ.get("ONYX_HANDOVER_SECONDS", "900"),
+    env = dict(os.environ, ONYX_HANDOVER="1", ONYX_RELEASE="1",
+               ONYX_KERNEL_BLOB=str(dest / "kernel"),
                ONYX_MODULES=" ".join(names(RAMDISK_MODULES)),
                ONYX_RAMDISK_TREE_OUT=str(dest / "boot-ramdisk"))
-    for k in ("ONYX_HANDOVER_OVERLAY", "ONYX_RECOVERY_RAMDISK", "ONYX_EARLY_LOG", "ONYX_CMDLINE"):
+    for k in ("ONYX_HANDOVER_OVERLAY", "ONYX_RECOVERY_RAMDISK", "ONYX_EARLY_LOG", "ONYX_CMDLINE",
+              "ONYX_HANDOVER_SECONDS"):
         env.pop(k, None)
     subprocess.run(["bash", ROOT / "tools/mkbootimg-onyx-6.18.sh", kout, busybox, "/dev/null",
                     dest / "unused.img"], env=env, check=True)

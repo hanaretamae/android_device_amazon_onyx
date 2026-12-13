@@ -2,12 +2,18 @@
 
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base.mk)
+# Test builds: ONYX_G3_TEST_BUILD=true in the environment (tools/onyx-g3-build.sh
+# passes it on). They add what the automated trials need: adb on from the
+# first boot without authorization, adb root, larger log buffers and logcat
+# in the kernel log. Release builds leave the variable unset and carry none of
+# it: they behave like LineageOS's own builds (adb off and authorized,
+# ro.debuggable=0).
 # LineageOS's common.mk adds ro.adb.secure=1 (system_ext) and
 # PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG unless WITH_ADB_INSECURE is set. The
 # recovery's single prop.default lists system_ext after product, so its
 # ro.adb.secure=1 won over the product setting below (test 389). It must be
 # set before the inherit, as common.mk tests it with ifdef.
-ifneq ($(TARGET_BUILD_VARIANT),user)
+ifeq ($(ONYX_G3_TEST_BUILD),true)
 WITH_ADB_INSECURE := true
 endif
 $(call inherit-product, vendor/lineage/config/common_full_tablet_wifionly.mk)
@@ -44,6 +50,11 @@ PRODUCT_COPY_FILES += \
     device/amazon/onyx/rootdir/etc/fstab.zram:$(TARGET_COPY_OUT_SYSTEM)/etc/fstab.zram \
     device/amazon/onyx/rootdir/etc/init.onyx.rc:$(TARGET_COPY_OUT_SYSTEM)/etc/init/init.onyx.rc \
     device/amazon/onyx/rootdir/etc/voice_dsp_audio_policy_configuration.xml:$(TARGET_COPY_OUT_SYSTEM)/etc/onyx/voice_dsp_audio_policy_configuration.xml
+
+ifeq ($(ONYX_G3_TEST_BUILD),true)
+PRODUCT_COPY_FILES += \
+    device/amazon/onyx/rootdir/etc/init.onyx-test.rc:$(TARGET_COPY_OUT_SYSTEM)/etc/init/init.onyx-test.rc
+endif
 
 # The LineageOS recovery on 6.18: the USB controller for its configfs gadget.
 PRODUCT_COPY_FILES += \
@@ -157,16 +168,36 @@ PRODUCT_PRODUCT_PROPERTIES += \
     bluetooth.hardware.degraded_performance_mode.enabled=true \
     persist.vendor.connsys.chipid=0x8168
 
-# The stock vendor default.prop sets persist.sys.usb.config=mtp and
-# ro.adb.secure=1. Product properties load after vendor ones, so keep adb,
-# without authorization, on userdebug test builds.
-# ro.debuggable comes from the boot ramdisk's prop.default, which the 6.18
-# handover does not use (it starts Android 17's first stage init from the
-# overlay): without it adb root is refused (test 350). The log buffer size
-# is set in init.onyx.rc (logd ignores the size property on tablets).
-ifneq ($(TARGET_BUILD_VARIANT),user)
+# Test builds only (ONYX_G3_TEST_BUILD, above). The stock vendor
+# default.prop sets persist.sys.usb.config=mtp and ro.adb.secure=1. Product
+# properties load after vendor ones, so keep adb, without authorization, on
+# test builds. ro.debuggable comes from the boot ramdisk's prop.default,
+# which the 6.18 handover does not use (it starts Android 17's first stage
+# init from the overlay): without it adb root is refused (test 350). The log
+# buffer size is set in init.onyx-test.rc (logd ignores the size property on
+# tablets).
+ifeq ($(ONYX_G3_TEST_BUILD),true)
 PRODUCT_PRODUCT_PROPERTIES += \
     persist.sys.usb.config=mtp,adb \
     ro.adb.secure=0 \
     ro.debuggable=1
+endif
+
+# Release-check builds: ONYX_G3_RELEASE_CHECK=true, with
+# ONYX_G3_RELEASE_CHECK_ADB_KEY naming a host's adb public key (a path in the
+# source tree). A release build that the automated trials can reach without
+# root: adb is on from the first boot and trusts that one key through AOSP's
+# PRODUCT_ADB_KEYS (/adb_keys); authorization (ro.adb.secure=1),
+# ro.debuggable=0 and everything else stay as in a release. For checking
+# SELinux enforcing on a release configuration (U-20); never published.
+ifeq ($(ONYX_G3_RELEASE_CHECK),true)
+ifeq ($(ONYX_G3_TEST_BUILD),true)
+$(error ONYX_G3_RELEASE_CHECK and ONYX_G3_TEST_BUILD exclude each other)
+endif
+ifeq ($(strip $(ONYX_G3_RELEASE_CHECK_ADB_KEY)),)
+$(error ONYX_G3_RELEASE_CHECK needs ONYX_G3_RELEASE_CHECK_ADB_KEY)
+endif
+PRODUCT_ADB_KEYS := $(ONYX_G3_RELEASE_CHECK_ADB_KEY)
+PRODUCT_PRODUCT_PROPERTIES += \
+    persist.sys.usb.config=mtp,adb
 endif

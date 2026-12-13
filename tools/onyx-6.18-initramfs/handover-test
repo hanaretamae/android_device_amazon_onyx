@@ -1,0 +1,47 @@
+# Sourced by handover just before the chroot, in test images only
+# (tools/mkbootimg-onyx-6.18.sh without ONYX_RELEASE): the parts of the
+# handover that serve trials. Release images do not carry this file.
+# $ovl is the overlay directory (or empty), log() writes to the kernel log.
+
+# Trials that must not boot 4.14 after this run carry onyx/fastboot-on-reset
+# among the overlay files. Set the bit that 0084 sets for "reboot bootloader"
+# (WDT_NONRST_REG2 bit 2, kept over any watchdog reset) now, so that LK
+# stops in fastboot after whatever ends the run: a reboot, the deadline or the
+# hardware watchdog after a hang. A 4.14 boot in between would overwrite the
+# 6.18 console in ramoops (test 327 and 328). LK clears the bit when it acts
+# on it (tests 323 to 328).
+fastboot_on_reset() { # <overlay dir or empty>
+	[ -n "$1" ] && [ -f "$1/onyx/fastboot-on-reset" ] || return 0
+	r=$(devmem 0x10007024 32) || return 0
+	devmem 0x10007024 32 $((r | 4))
+	log "handover: fastboot after the next reset (WDT_NONRST_REG2 $r -> $(devmem 0x10007024 32))"
+}
+fastboot_on_reset "$ovl"
+
+# Copy Android's log to the kernel log (and so to ramoops) at fixed
+# uptimes: logd keeps it only in memory. Each copy starts at the last line of
+# the previous one, without SELinux denials (permissive) and known crash
+# loops of the stock vendor. logcat runs from Android's root.
+(
+	logcat_at="30 45 60 75 90 105 120 135" logcat_last=
+	# Keep Android's writes to /dev/kmsg (bpfloader, the logcat copies
+	# below) from being rate-limited away.
+	echo on > /proc/sys/kernel/printk_devkmsg
+	while [ -n "$logcat_at" ]; do
+		up=$(cut -d. -f1 /proc/uptime)
+		for t in $logcat_at; do
+			[ "$up" -ge "$t" ] || continue
+			logcat_at=$(echo "$logcat_at" | sed "s/\b$t\b//; s/^ *//; s/ *$//")
+			chroot /proc/1/root /system/bin/logcat -d -v threadtime \
+				${logcat_last:+-T "$logcat_last"} -b crash,main,system 2>&1 |
+				grep -v -E 'avc: |failed to prepare a new message queue|vpud|audio|F DEBUG   :  +(#|r[0-9]|ip|sp)|wmt_loader|wmt_launcher|charge_logger|MTK_FG|NativeTombstoneManager|crash_dump32|tombstoned' |
+				tail -n 1500 > /tmp/logcat.txt
+			while IFS= read -r line; do
+				echo "onyx-logcat@$t: $line" > /dev/kmsg
+			done < /tmp/logcat.txt
+			last=$(grep -E '^[0-9]{2}-[0-9]{2} ' /tmp/logcat.txt | tail -n 1 | cut -c1-18)
+			[ -z "$last" ] || logcat_last=$last
+		done
+		sleep 1 || break
+	done
+) &

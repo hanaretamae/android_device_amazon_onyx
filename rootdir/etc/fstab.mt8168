@@ -15,9 +15,21 @@
 #     17 keeps aconfig storage, vold checkpoints and apexd sessions there, and
 #     /cache is a link to /data/cache (no BOARD_CACHEIMAGE_FILE_SYSTEM_TYPE).
 #     The /cache entry made mount_all fail (docs/PORTING_PLAN.md test 324).
+#   - the vendor addon (docs/adr/0005-stock-vendor-with-addon.md): the EROFS
+#     image on the metadata partition, mounted by first stage init and laid
+#     over /vendor with an overlay entry, which first stage init mounts after
+#     the partitions (FirstStageMountAndroid::MountOverlays). The source name
+#     starts with "overlay", so on this debuggable build init remounts it from
+#     overlay_remounter after loading the policy (system/core/init/selinux.cpp
+#     SetupOverlays): OverlayFS checks accesses with the mounter's credentials
+#     too, and the kernel domain of first stage init may not read or execute
+#     vendor files once SELinux enforces (test 439). nofail: a missing addon
+#     leaves an empty layer.
 #
 # <src>                                              <mnt_point>        <type> <mnt_flags>                                            <fs_mgr_flags>
 /dev/block/platform/soc/11230000.mmc/by-name/vendor  /vendor            ext4   ro                                                     wait,first_stage_mount
+/dev/block/platform/soc/11230000.mmc/by-name/metadata /mnt/vendor/onyx-addon erofs ro                                               wait,first_stage_mount,nofail
+overlay                                              /vendor            overlay lowerdir=/mnt/vendor/onyx-addon:/vendor        first_stage_mount
 /dev/block/platform/bootdevice/by-name/userdata      /data              ext4   noatime,nosuid,nodev,noauto_da_alloc,errors=remount-ro wait,check,formattable,quota,reservedsize=128m,fileencryption=aes-256-xts:aes-256-cts:v2
 /dev/block/platform/soc/11230000.mmc/by-name/cache   /metadata          ext4   noatime,nosuid,nodev,noauto_da_alloc,discard           wait,check,formattable,first_stage_mount
 /dev/block/platform/bootdevice/by-name/nvcfg         /mnt/vendor/nvcfg  ext4   noatime,nosuid,nodev,noauto_da_alloc,discard           wait,check,formattable,notrim

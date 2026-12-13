@@ -31,6 +31,9 @@ BOARD_USES_METADATA_PARTITION := true
 # tools/sign-onyx-g3-target-files.sh adds it from this value.
 BOARD_CACHEIMAGE_PARTITION_SIZE := 524288000
 
+# File labels of the system services this device adds (sepolicy/private).
+SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += device/amazon/onyx/sepolicy/private
+
 # VINTF for the stock Fire OS 7 vendor (target-level 3, sepolicy 28.0,
 # System SDK 28). compatibility_matrix.3.xml is the unmodified LineageOS 20
 # copy (hardware/interfaces 91fa300c); see vintf/README.md.
@@ -80,15 +83,17 @@ BOARD_KERNEL_PAGESIZE := 2048
 BOARD_MKBOOTIMG_ARGS := --header_version $(BOARD_BOOT_HEADER_VERSION) \
     --kernel_offset 0x00080000 --ramdisk_offset 0x15000000 \
     --second_offset 0x00f00000 --tags_offset 0x14000000
-BOARD_KERNEL_CMDLINE := bootopt=64S3,32N2,64N2 clk_ignore_unused pd_ignore_unused regulator_ignore_unused mtk_wdt.deadline=900
+BOARD_KERNEL_CMDLINE := bootopt=64S3,32N2,64N2 clk_ignore_unused pd_ignore_unused regulator_ignore_unused
 
 # The boot image (Step 2d, docs/adr/0008): handover's ramdisk with this
 # build's first stage init, packed in the build by boot/Android.mk from the
 # prebuilt kernel project. The cmdline is the one of the boot of test 397
-# without "debug".
+# without "debug" and without the trials' watchdog deadline
+# (mtk_wdt.deadline=900 reset the device 15 minutes after every boot, test
+# 436): release images carry no test features.
 BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432
 BOARD_PREBUILT_BOOTIMAGE = $(PRODUCT_OUT)/obj/PACKAGING/onyx_g3_boot_intermediates/boot.img
-ONYX_G3_BOOT_CMDLINE := bootopt=64S3,32N2,64N2 clk_ignore_unused pd_ignore_unused regulator_ignore_unused mtk_wdt.deadline=900
+ONYX_G3_BOOT_CMDLINE := bootopt=64S3,32N2,64N2 clk_ignore_unused pd_ignore_unused regulator_ignore_unused
 
 # The update package (Step 2e, docs/adr/0008): releasetools.py adds the
 # vendor addon (addon/Android.mk, RADIO/ of the target files) and recovery.

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The codecs the V4L2 Codec2 service offers (lineage_onyx_g3.mk). The service
+# was written as a vendor HAL and reads them as ro.vendor.*; here it is a system
+# service in mediaswcodec, which may not read vendor properties, so without
+# this it offered no hardware encoder and camera recording fell back to the
+# software encoder, whose RGBA_8888 input the camera HAL cannot fill (test 449).
+system_restricted_prop(onyx_v4l2_codec2_prop)
+get_prop(mediaswcodec, onyx_v4l2_codec2_prop)
+
+# The debug options of the in-process Mesa driver (vendor.mesa.*, after
+# debug.mesa.*; external/mesa3d src/util/os_misc.c) and of minigbm
+# (vendor.minigbm.debug; external/minigbm drv.c). Every process that draws or
+# maps buffers looks them up. Unlabelled they are vendor_default_prop, which
+# the stock vendor policy lets apps open and read but not map: about 1600
+# denials a boot (test 454). They are unset in a build; setting one is only for
+# debugging, so every domain may read them and none set them.
+system_public_prop(onyx_graphics_debug_prop)
+get_prop(domain, onyx_graphics_debug_prop)

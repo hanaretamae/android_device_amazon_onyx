@@ -12,6 +12,10 @@
 (allow cameraserver dri_device (chr_file (map)))
 (allow mediaserver dri_device (chr_file (getattr map)))
 (allow mediaswcodec dri_device (chr_file (getattr open read write ioctl map)))
+; The V4L2 Codec2 service (in mediaswcodec, see sepolicy/private) probes and
+; drives the VCU encoder and decoder nodes; once it could read its codec
+; properties it was denied /dev/video* (test 450).
+(allow mediaswcodec video_device (chr_file (getattr open read write ioctl map)))
 (allow priv_app dri_device (chr_file (getattr)))
 (allow surfaceflinger dri_device (chr_file (getattr map)))
 (allow system_server dri_device (chr_file (getattr map)))
@@ -23,7 +27,116 @@
 
 ; The VCU driver lends encoder input buffers allocated by minigbm to vpud.
 (allow vpud_native hal_graphics_allocator_default (fd (use)))
+; The V4L2 Codec2 service (mediaswcodec here) queues the encoder's input
+; dmabufs, which the VCU driver lends to vpud in the same way; denied, vpud
+; crashed in h264_enc_encode_Frame (test 451).
+(allow vpud_native mediaswcodec (fd (use)))
+
+; The 6.18 kernel keeps devtmpfs (CONFIG_DEVTMPFS, onyx/configs bringup): the
+; boot ramdisk's handover mounts it on /dev to find the partitions, kmsg and
+; the watchdog before Android starts. Android's first stage init then puts
+; its own tmpfs on /dev and ueventd makes the nodes; kdevtmpfs still adds each
+; new node to its own instance, whose root is labelled device, and is denied
+; (about 20 a boot, test 456). As AOSP's private/kernel.te silences the same
+; attempts for dm_user_device.
+(dontaudit kernel device (dir (write add_name)))
+(dontaudit kernel device (chr_file (create setattr)))
+(dontaudit kernel device (blk_file (create setattr)))
 
 ; On 6.18 init supplies a fixed LD_PRELOAD path on the read-only vendor
 ; partition for this daemon. Preserve it across the init-to-vpud transition.
 (allow init vpud_native (process (noatsecure)))
+
+
+; Android 17's libcutils opens ashmem through /dev/ashmem<boot id>
+; (ashmem_libcutils_device). AOSP grants every domain this open for older
+; vendor policies (system/sepolicy/private/compat/202404/202404.compat.cil);
+; the stock vendor policy (28.0) predates the type. The audio HAL failed
+; without it (test 442).
+(allow domain ashmem_libcutils_device (chr_file (open)))
+
+; drm_hwcomposer (HWC3) finds the AIDL allocator to load the stable-C
+; mapper; without it the composer aborted ("gralloc-mapper is missing") and
+; SurfaceFlinger never started (test 442). As cuttlefish and goldfish do:
+; hal_client_domain(hal_graphics_composer_default, hal_graphics_allocator).
+(typeattributeset halclientdomain (hal_graphics_composer_default))
+(typeattributeset hal_graphics_allocator_client (hal_graphics_composer_default))
+
+; Every app process maps buffers through the in-process minigbm mapper, which
+; looks at /dev/dri/card0: the rule above names untrusted_app only, while
+; apps run as untrusted_app_32/_34, platform_app, system_app or priv_app
+; ("lock buffer failed" in the ABI test, test 443).
+(allow appdomain dri_device (chr_file (getattr map)))
+
+; The 6.18 paths of the sysfs nodes that the stock vendor policy labels at
+; their 4.14 paths (mt6370_pmu_bled, mt_charger, battery): the backlight
+; (hal_light: sysfs_leds) and the power supplies (hal_health: sysfs_batteryinfo).
+(genfscon sysfs "/devices/platform/soc/11007000.i2c/i2c-0/0-0034/mt6370-backlight.2.auto/backlight" (u object_r sysfs_leds ((s0) (s0))))
+; The lcd-backlight LED that the lights HAL drives (leds-onyx-lcd-backlight,
+; ack-6.18 0063) has no parent device, so it is a virtual device; unlabelled,
+; the HAL could not read max_brightness (test 452).
+(genfscon sysfs "/devices/virtual/leds/lcd-backlight" (u object_r sysfs_leds ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/1000d000.pwrap/1000d000.pwrap:pmic/mt6357-battery/power_supply" (u object_r sysfs_batteryinfo ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/11007000.i2c/i2c-0/0-0034/mt6370-charger.4.auto/power_supply" (u object_r sysfs_batteryinfo ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/11007000.i2c/i2c-0/0-0034/mt6370-tcpc.7.auto/power_supply" (u object_r sysfs_batteryinfo ((s0) (s0))))
+
+; The 6.18 wakeup sources of devices (/sys/class/wakeup/wakeupN links to
+; <device>/wakeup/wakeupN, or <power supply>/wakeupN). AOSP labels only the
+; class and /devices/virtual/wakeup; device policies label the rest
+; sysfs_wakeup, which system_suspend reads. Unlabelled, it was denied their
+; name and counters (test 454). The prefixes end in "wakeup" because the N
+; changes between boots. The list is /sys/class/wakeup of test 455; the USB
+; controller's (11201000.usb/wakeup) the stock vendor policy already labels.
+(genfscon sysfs "/devices/platform/soc/10010000.keypad/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/gpio-keys/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/1000d000.pwrap/1000d000.pwrap:pmic/mt6357-rtc/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/1000d000.pwrap/1000d000.pwrap:pmic/mt6357-rtc/rtc/rtc0/alarmtimer.9.auto/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/1000d000.pwrap/1000d000.pwrap:pmic/mt6357-battery/power_supply/battery/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/11007000.i2c/i2c-0/0-0034/mt6370-charger.4.auto/power_supply/mt6370-charger/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/11007000.i2c/i2c-0/0-0034/mt6370-tcpc.7.auto/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/11007000.i2c/i2c-0/0-0034/mt6370-tcpc.7.auto/power_supply/tcpm-source-psy-mt6370-tcpc.7.auto/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/11201000.usb/11200000.usb/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/18002000.consys/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))
+
+; libcamera (the camera HAL) lists /sys/bus/media/devices and reads the
+; uevent of every node in the camera's media graph through /sys/dev/char;
+; the stock vendor policy gives the camera HAL no sysfs (test 444: "No valid
+; sysfs media device directory", no cameras). Only these 6.18 nodes get the
+; type: the seninf media device and video nodes, the camsv and sensor subdevs.
+(type sysfs_onyx_camera)
+(roletype object_r sysfs_onyx_camera)
+(typeattributeset fs_type (sysfs_onyx_camera))
+(typeattributeset sysfs_type (sysfs_onyx_camera))
+(genfscon sysfs "/bus/media" (u object_r sysfs_onyx_camera ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/15040000.seninf/media0" (u object_r sysfs_onyx_camera ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/15040000.seninf/video4linux" (u object_r sysfs_onyx_camera ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/15050000.camsv/video4linux" (u object_r sysfs_onyx_camera ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc/15050800.camsv/video4linux" (u object_r sysfs_onyx_camera ((s0) (s0))))
+; Linux numbers the sensors' I2C bus differently between boots (i2c-2 in
+; test 444, i2c-3 in test 445 and LOS20 test 289); only the two camera
+; sensors sit on this controller, so its files get the type (as on LOS20).
+(genfscon sysfs "/devices/platform/soc/1100f000.i2c" file (u object_r sysfs_onyx_camera ((s0) (s0))))
+(allow hal_camera_default sysfs_onyx_camera (dir (ioctl read getattr lock search open)))
+(allow hal_camera_default sysfs_onyx_camera (file (ioctl read getattr lock map open)))
+(allow hal_camera_default sysfs_onyx_camera (lnk_file (ioctl read getattr lock map open)))
+(allow hal_camera_default sysfs (lnk_file (read getattr)))
+
+; 6.18 has no DMA heap here; libcamera's software ISP takes its buffers from
+; udmabuf (the platform labels /dev/udmabuf udmabuf_device; ueventd.camera.rc
+; gives it to the camera group). The permissions AOSP gives crosvm for the same
+; device (test 446: "Could not open any dma-buf provider", no cameras).
+(allow hal_camera_default udmabuf_device (chr_file (open read write ioctl)))
+
+; The camera HAL imports capture buffers through the AIDL allocator and the
+; in-process minigbm mapper (/dev/dri); without them it aborted with
+; "gralloc-mapper is missing" when a camera opened (test 447). As AOSP's
+; current vendor/hal_camera_default.te (gpu_sphal_use, get_prop of the graphics
+; properties) and, for the allocator, as the composer above.
+(typeattributeset halclientdomain (hal_camera_default))
+(typeattributeset hal_graphics_allocator_client (hal_camera_default))
+(typeattributeset gpu_sphal_domain (hal_camera_default))
+; minigbm's importBuffer opens card0 (test 448: "importBuffer failed: 5"),
+; as for the V4L2 Codec2 service (mediaswcodec) above.
+(allow hal_camera_default dri_device (chr_file (getattr open read write ioctl map)))
+(allow hal_camera_default graphics_config_prop (file (read getattr map open)))
+(allow hal_camera_default graphics_config_writable_prop (file (read getattr map open)))

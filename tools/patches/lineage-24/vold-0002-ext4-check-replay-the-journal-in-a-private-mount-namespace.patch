@@ -1,0 +1,116 @@
+vold: replay the journal in a private mount namespace.
+
+ext4::Check() mounts the volume to replay the journal, unmounts it and
+runs e2fsck. The temporary mount is made in vold's mount namespace, so a
+mount namespace created meanwhile (zygote creates one for every app
+process) can get a copy of it; the copy keeps the device in use after
+umount() has returned, and e2fsck cannot open it exclusively: "Process
+exited with code: 8", "failed filesystem check: Device or resource busy",
+the adopted microSD stays unmountable until it is mounted again (onyx
+U-17). Waiting up to five seconds (0001) was not always enough (onyx test
+435). Mount and unmount in a forked child with its own mount namespace
+whose mounts are private, so no other namespace can get a copy. If that
+fails, e2fsck runs without the replay, as it did when the mount failed.
+
+diff --git a/fs/Ext4.cpp b/fs/Ext4.cpp
+index acdb525..a858e5c 100644
+--- a/fs/Ext4.cpp
++++ b/fs/Ext4.cpp
+@@ -17,6 +17,7 @@
+ #include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <sched.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -61,6 +62,46 @@ bool IsSupported() {
+            IsFilesystemSupported("ext4");
+ }
+ 
++/*
++ * Mount and unmount the filesystem in a child process with its own mount
++ * namespace, whose mounts are private. A temporary mount in vold's namespace
++ * can be copied into a mount namespace that is created meanwhile (zygote
++ * creates one for every app process); the copy keeps the device in use after
++ * umount() has returned, and e2fsck then cannot open it exclusively ("Process
++ * exited with code: 8", the volume stays unmountable). In a private namespace
++ * no other namespace can get a copy. Only async-signal-safe calls in the
++ * child. Returns its exit status (0: mounted and unmounted, 1: mount failed,
++ * 2: umount failed, 3: no private namespace), or -1 if it did not run.
++ */
++static int MountAndUnmountPrivately(const char* source, const char* target, unsigned long flags,
++                                    const char* opts) {
++    pid_t pid = fork();
++    if (pid < 0) {
++        return -1;
++    }
++    if (pid == 0) {
++        if (unshare(CLONE_NEWNS) != 0 ||
++            mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0) {
++            _exit(3);
++        }
++        if (mount(source, target, "ext4", flags, opts) != 0) {
++            _exit(1);
++        }
++        for (int i = 0; i < 5; i++) {
++            if (umount(target) == 0) {
++                _exit(0);
++            }
++            sleep(1);
++        }
++        _exit(2);
++    }
++    int status;
++    if (TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) != pid || !WIFEXITED(status)) {
++        return -1;
++    }
++    return WEXITSTATUS(status);
++}
++
+ status_t Check(const std::string& source, const std::string& target, bool trusted) {
+     // The following is shamelessly borrowed from fs_mgr.c, so it should be
+     // kept in sync with any changes over there.
+@@ -84,29 +125,21 @@ status_t Check(const std::string& source, const std::string& target, bool truste
+      * filesytsem due to an error, e2fsck is still run to do a full check
+      * fix the filesystem.
+      */
+-    ret = mount(c_source, c_target, "ext4", tmpmnt_flags, tmpmnt_opts);
+-    if (!ret) {
++    ret = MountAndUnmountPrivately(c_source, c_target, tmpmnt_flags, tmpmnt_opts);
++    if (ret != 0) {
++        LOG(WARNING) << __func__ << "(): mounting " << c_source << " to replay the journal: "
++                     << (ret == 1   ? "mount failed"
++                         : ret == 2 ? "umount failed"
++                         : ret == 3 ? "no private mount namespace"
++                                    : "the child process failed");
++    }
++    if (ret == 0 || ret == 2) {
+         int i;
+-        for (i = 0; i < 5; i++) {
+-            // Try to umount 5 times before continuing on.
+-            // Should we try rebooting if all attempts fail?
+-            int result = umount(c_target);
+-            if (result == 0) {
+-                break;
+-            }
+-            LOG(WARNING) << __func__ << "(): umount(" << c_target << ")=" << result << ": "
+-                         << strerror(errno);
+-            sleep(1);
+-        }
+-
+         /*
+-         * umount() can return before the filesystem is released: when the
+-         * first attempt fails with EBUSY because another reference (e.g. a
+-         * copy of the mount in a mount namespace that is being created)
+-         * holds it, the superblock goes only when that reference is
+-         * dropped. e2fsck would then fail to open the device exclusively
+-         * (exit 8) and the volume would be left unmountable. Wait until the
+-         * device can be opened exclusively.
++         * The device should be free now. If something else still holds it,
++         * e2fsck would fail to open it exclusively (exit 8) and the volume
++         * would be left unmountable: wait until it can be opened
++         * exclusively, and say so.
+          */
+         for (i = 0; i < 50; i++) {
+             int fd = open(c_source, O_RDONLY | O_EXCL | O_CLOEXEC);

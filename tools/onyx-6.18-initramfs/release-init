@@ -1,0 +1,33 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: Apache-2.0
+#
+# The init of the G3 release boot ramdisk (tools/mkbootimg-onyx-6.18.sh with
+# ONYX_RELEASE=1): loads the ramdisk modules and hands the boot over to
+# Android on the system partition (handover). It carries nothing for trials:
+# no shell, no autotest, no watchdog deadline, no extra logging; those are in
+# the test images' init (tools/onyx-6.18-initramfs/init). The hardware
+# watchdog is left to Android's watchdogd, as on the stock system.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mkdir -p /proc /sys /dev /tmp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+
+log() { echo "onyx-init: $*" > /dev/kmsg; }
+log "started; $(uname -r)"
+if [ -f /modules-load ]; then
+	for m in $(cat /modules-load); do
+		modprobe "$m" || log "module: $m failed"
+	done
+fi
+
+. /handover
+
+# handover returns only when it cannot start Android. Power off instead of
+# waiting: the device cannot be reset with the keys, and from off the user
+# can start it again or hold Volume Up and Power for recovery.
+log "cannot start Android; powering off in 10 s"
+sync
+sleep 10
+poweroff -f

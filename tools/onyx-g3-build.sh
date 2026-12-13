@@ -5,7 +5,13 @@
 #   e.g. onyx-g3-build.sh ~/android/lineage-24 g3-sys17 onyx-audio-jack
 # Writes <tree>/<build dir>/build.log and, when done, build.exit.
 # ONYX_JOBS sets the parallel jobs (default 6; 8 used 2026-12-10 when the
-# host had nothing else running).
+# host had nothing else running). ONYX_G3_TEST_BUILD=true makes a test build
+# (adb without authorization, adb root, larger log buffers;
+# device/amazon/onyx-g3/lineage_onyx_g3.mk); release builds leave it unset.
+# Switching it changes the product configuration: use a separate build dir.
+# ONYX_G3_RELEASE_CHECK=true with ONYX_G3_RELEASE_CHECK_ADB_KEY=<key path in
+# the tree> makes a release-check build (a release that trusts one adb key;
+# lineage_onyx_g3.mk); it also needs its own build dir.
 #
 # Soong runs with GOMEMLIMIT=24GiB (the host has 31 GiB; soong_build was
 # OOM-killed without it, docs/PORTING_PLAN.md 2026-11-24), passed by
@@ -31,6 +37,9 @@ fi
 cat > "$b/build.sh" <<EOF
 set -eo pipefail
 export OUT_DIR=out-onyx-g3-siso
+${ONYX_G3_TEST_BUILD:+export ONYX_G3_TEST_BUILD=$ONYX_G3_TEST_BUILD}
+${ONYX_G3_RELEASE_CHECK:+export ONYX_G3_RELEASE_CHECK=$ONYX_G3_RELEASE_CHECK}
+${ONYX_G3_RELEASE_CHECK_ADB_KEY:+export ONYX_G3_RELEASE_CHECK_ADB_KEY=$ONYX_G3_RELEASE_CHECK_ADB_KEY}
 cd $tree
 source build/envsetup.sh
 lunch lineage_onyx_g3 cp2a userdebug

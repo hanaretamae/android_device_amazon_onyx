@@ -35,6 +35,13 @@ import tempfile
 import uuid
 from pathlib import Path
 
+# The image's root directory is laid over the root of /vendor, so it carries
+# the stock vendor root's attributes (drwxr-xr-x root root vendor_file on Fire
+# OS 7.3.3.1). Without them the EROFS root had no SELinux label and mode 0777:
+# the overlay's root was unlabeled, and with SELinux enforcing nothing could
+# read /vendor (ueventd, apexd-bootstrap; test 438).
+ROOT = (0o755, 0, 0, "u:object_r:vendor_file:s0")
+
 LIST_LINE = re.compile(
     r"^/?(\S+?)(/?)\s+(0[0-7]{3})\s+(\d+):(\d+)\s+(u:object_r:\w+:s0)(?:\s+(\S+))?$")
 
@@ -167,7 +174,8 @@ def from_list(list_file, vendor_dir, source_dir, out, limit):
         if release and p.endswith(".ko") and vermagic(data) != release:
             raise SystemExit(f"{src}: vermagic {vermagic(data)}, not {release}")
         digests[p] = ("f", hashlib.sha256(data).hexdigest())
-    entries = {d: ("d", *dirs[d], None) for d in dirs}
+    entries = {".": ("d", *ROOT, None)}
+    entries.update({d: ("d", *dirs[d], None) for d in dirs})
     entries.update({p: ("f", *files[p], None) for p in files})
     with tempfile.TemporaryDirectory() as tmp:
         pack(entries, sources, digests, out, limit, Path(tmp))

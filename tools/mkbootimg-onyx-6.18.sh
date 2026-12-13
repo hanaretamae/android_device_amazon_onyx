@@ -31,6 +31,11 @@
 # init.recovery.mt8168.rc) to the recovery ramdisk, replacing the build's.
 # ONYX_CMDLINE replaces the header cmdline (keep it within the ~109 characters
 # that LK keeps).
+# ONYX_RELEASE=1 makes the release boot ramdisk (with ONYX_HANDOVER): the
+# release init (onyx-6.18-initramfs/release-init) and handover only, without
+# the test parts (the bring-up init with its shell and autotest, wdt-fallback,
+# early-log and its watchdog deadline, handover-test). It takes no autotest,
+# ONYX_EARLY_LOG or ONYX_HANDOVER_SECONDS.
 set -euo pipefail
 kout=$(realpath "$1"); busybox=$2; [ "$busybox" = - ] || busybox=$(realpath "$busybox"); mkbootimg=$(realpath "$3"); img=$(realpath -m "$4")
 here=$(dirname "$(realpath "$0")")
@@ -58,6 +63,14 @@ if [ -n "$recovery" ]; then
 	if [ -n "${ONYX_RECOVERY_ADB_KEYS:-}" ]; then
 		install -m 644 "$ONYX_RECOVERY_ADB_KEYS" "$work/root/adb_keys"
 	fi
+elif [ -n "${ONYX_RELEASE:-}" ]; then
+	if [ -n "${5:-}${ONYX_EARLY_LOG:-}${ONYX_HANDOVER_SECONDS:-}" ] || [ -z "${ONYX_HANDOVER:-}" ]; then
+		echo "ONYX_RELEASE needs ONYX_HANDOVER and takes no autotest, ONYX_EARLY_LOG or ONYX_HANDOVER_SECONDS" >&2
+		exit 1
+	fi
+	mkdir -p "$work/root/bin" "$work/root/dev" "$work/root/proc" "$work/root/sys" "$work/root/tmp"
+	install -m 755 "$busybox" "$work/root/bin/busybox"
+	install -m 755 "$here/onyx-6.18-initramfs/release-init" "$work/root/init"
 else
 	mkdir -p "$work/root/bin" "$work/root/dev" "$work/root/proc" "$work/root/sys" "$work/root/tmp"
 	install -m 755 "$busybox" "$work/root/bin/busybox"
@@ -69,6 +82,8 @@ if [ -n "${5:-}" ]; then install -m 755 "$5" "$work/root/autotest"; fi
 # (tools/onyx-6.18-initramfs/handover).
 if [ -n "${ONYX_HANDOVER:-}" ]; then
 	install -m 644 "$here/onyx-6.18-initramfs/handover" "$work/root/handover"
+	[ -n "${ONYX_RELEASE:-}" ] ||
+		install -m 644 "$here/onyx-6.18-initramfs/handover-test" "$work/root/handover-test"
 fi
 # ONYX_HANDOVER_OVERLAY: embed the ONYXOVL1 blob in the boot ramdisk.
 if [ -n "${ONYX_HANDOVER_OVERLAY:-}" ]; then
@@ -76,7 +91,7 @@ if [ -n "${ONYX_HANDOVER_OVERLAY:-}" ]; then
 	install -m 644 "$ONYX_HANDOVER_OVERLAY" "$work/root/onyx-handover-overlay.bin"
 fi
 # ONYX_EARLY_LOG=1 also allows testing recovery-tail logging without Android.
-if [ -n "${ONYX_HANDOVER:-}${ONYX_EARLY_LOG:-}" ]; then
+if [ -z "${ONYX_RELEASE:-}" ] && [ -n "${ONYX_HANDOVER:-}${ONYX_EARLY_LOG:-}" ]; then
 	install -m 644 "$here/onyx-6.18-initramfs/early-log" "$work/root/early-log"
 fi
 # ONYX_HANDOVER_SECONDS: watchdog deadline for early logging and Android

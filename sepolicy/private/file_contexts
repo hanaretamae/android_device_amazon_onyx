@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The V4L2 Codec2 service is a system service here (the stock Android 9
+# vendor has no Codec2 libraries); its init script starts it as mediaswcodec
+# (seclabel), which it can enter only from a mediaswcodec_exec file (test 442).
+/system/bin/hw/android\.hardware\.media\.c2-service-v4l2    u:object_r:mediaswcodec_exec:s0
+
+# The 6.18 camera's media controller and subdev nodes (libcamera opens them);
+# neither the platform nor the stock vendor labels them. video_device is what
+# the stock vendor policy gives the camera HAL (test 444).
+/dev/media[0-9]*         u:object_r:video_device:s0
+/dev/v4l-subdev[0-9]*    u:object_r:video_device:s0

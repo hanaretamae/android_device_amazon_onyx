@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# See property.te.
+ro.vendor.v4l2_codec2.    u:object_r:onyx_v4l2_codec2_prop:s0 prefix bool
+vendor.mesa.              u:object_r:onyx_graphics_debug_prop:s0 prefix string
+vendor.minigbm.debug      u:object_r:onyx_graphics_debug_prop:s0 exact string
+# The encoder's VBR switch (V4L2EncodeComponent.cpp); read on every encode
+# (test 455).
+persist.vendor.v4l2_codec2.disable_vbr    u:object_r:onyx_v4l2_codec2_prop:s0 exact bool

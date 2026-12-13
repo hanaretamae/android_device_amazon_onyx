@@ -45,8 +45,12 @@ secs=$(cat /handover-seconds 2>/dev/null)
 : "${secs:=300}"
 echo "$secs" > /sys/module/mtk_wdt/parameters/deadline
 log "early-log: watchdog deadline at $(cat /sys/module/mtk_wdt/parameters/deadline 2>&1) s"
-if [ -f /handover ] && dmesg | grep -Fq 'diagnostic watchdog armed before device init'; then
-	log "early-log: leaving the armed watchdog available to Android watchdogd"
+# A handover boot leaves /dev/watchdog to Android's watchdogd: wdt_fallback
+# runs in the kernel domain, which may not write /dev/watchdog once SELinux
+# enforces, so the hardware watchdog reset every enforcing boot 31 s after
+# its last write (test 441). The deadline above still resets a hung boot.
+if [ -f /handover ]; then
+	log "early-log: leaving the watchdog to Android watchdogd"
 else
 	wdt_fallback "$secs"
 fi

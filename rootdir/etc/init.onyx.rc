@@ -66,26 +66,3 @@ service onyx-audio-jack /system/bin/onyx-audio-jack
 # Fire OS system image provides.
 on property:sys.boot_completed=1
     swapon_all /system/etc/fstab.zram
-
-# Debug runs (androidboot.selinux=permissive from the 6.18 test DTB): copy
-# logcat to the kernel log, which the 6.18 recovery keeps in its early-log
-# area, so failures before adbd are readable afterwards. Info and above:
-# test 327 stopped in vdc cryptfs init_user0 with nothing from vold, whose
-# progress messages are at info.
-service onyx_logcat_kmsg /system/bin/logcat -b main -b system -b crash -v brief *:I
-    user root
-    group root log
-    stdio_to_kmsg
-    disabled
-    oneshot
-
-on post-fs && property:ro.boot.selinux=permissive
-    start onyx_logcat_kmsg
-
-# 4 MiB log buffers on debuggable builds while G3 is under test: with the
-# default 256 KiB the camera provider's start had left the main buffer before
-# adb could read it (tests 349 to 351). logd takes ro.logd.size only on
-# automotive and desktop devices (system/logging/logd/LogSize.cpp), but a
-# client with the log group may still resize the buffers.
-on property:logd.ready=true && property:ro.debuggable=1
-    exec - logd log -- /system/bin/logcat -b all -G 4M
