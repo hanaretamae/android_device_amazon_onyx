@@ -144,11 +144,12 @@ VINTF = [
     ("configs", "kernel:kernel/configs.ko"),
 ]
 # zram swap (fstab.zram, swapon_all in init.onyx.rc; 768 MiB as on stock
-# Fire OS 7): zsmalloc and the LZ4 compressor before zram
-# (configs/onyx-6.18-android.config, test 348).
+# Fire OS 7): zsmalloc and the LZ4 and zstd compressors before zram
+# (configs/onyx-6.18-android.config, tests 348 and 491).
 ZRAM = [
     ("zsmalloc", "kernel:mm/zsmalloc.ko"),
     ("lz4_compress", "kernel:lib/lz4/lz4_compress.ko"),
+    ("zstd_compress", "kernel:lib/zstd/zstd_compress.ko"),
     ("zram", "kernel:drivers/block/zram/zram.ko"),
 ]
 # /proc/idme from the bootloader's /idme device tree nodes, which the stock
