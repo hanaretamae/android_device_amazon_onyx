@@ -1,0 +1,231 @@
+Subject: [PATCH] V4L2Decoder: Split VP9 superframes for the onyx VCU
+
+On onyx, VP9 playback in WebView froze on the first superframe after
+each keyframe. Sending the same coded frames separately fixed it (test
+463). Submit hidden frames before the visible frame, using the same
+work ID and a single completion callback. The VCU ignores data_offset,
+so copy later frames to the start of a reusable input plane. Wait for
+DQBUF before reusing that plane. Do not map protected inputs.
+
+diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
+index 97d7de4..67299be 100644
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -14,6 +14,7 @@
+ #include <algorithm>
+ #include <vector>
+
++#include <C2PlatformSupport.h>
+ #include <base/bind.h>
+ #include <base/files/scoped_file.h>
+ #include <base/memory/ptr_util.h>
+@@ -61,6 +62,42 @@ void detilePlane(const uint8_t* src, size_t stride, size_t tileHeight, size_t wi
+     }
+ }
+
++// The onyx VCU takes one VP9 frame per input buffer. Split only packets
++// with a complete, matching superframe index and a single visible final
++// frame: Codec2 expects one output for this work. A marker byte alone can
++// also occur at the end of an ordinary frame.
++std::vector<size_t> vp9FrameSizes(const uint8_t* data, size_t size) {
++    if (!size) return {};
++    const uint8_t marker = data[size - 1];
++    if ((marker & 0xe0) != 0xc0) return {};
++    const size_t count = (marker & 7) + 1;
++    const size_t width = ((marker >> 3) & 3) + 1;
++    const size_t indexSize = 2 + count * width;
++    if (count < 2 || size <= indexSize || data[size - indexSize] != marker) return {};
++
++    const uint8_t* index = data + size - indexSize + 1;
++    size_t remaining = size - indexSize;
++    std::vector<size_t> sizes;
++    for (size_t i = 0; i < count; ++i) {
++        size_t length = 0;
++        for (size_t j = 0; j < width; ++j) {
++            length |= static_cast<size_t>(*index++) << (8 * j);
++        }
++        if (!length || length > remaining) return {};
++        const uint8_t header = *data;
++        if ((header & 0xc0) != 0x80) return {};
++        // Profile 3 has an extra reserved bit before show_existing_frame.
++        const bool profile3 = (header & 0x30) == 0x30;
++        const bool visible = header & (profile3 ? 0x05 : 0x0a);
++        if (visible != (i + 1 == count)) return {};
++        sizes.push_back(length);
++        data += length;
++        remaining -= length;
++    }
++    if (remaining) return {};
++    return sizes;
++}
++
+ bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
+     C2ReadView view = input.map().get();
+     const uint8_t* pos = view.data();
+@@ -238,6 +275,7 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
+         return false;
+     }
+     ALOG_ASSERT(format->fmt.pix_mp.pixelformat == inputPixelFormat);
++    mInputPlaneSize = format->fmt.pix_mp.plane_fmt[0].sizeimage;
+
+     if (mInputQueue->allocateBuffers(kNumInputBuffers, V4L2_MEMORY_DMABUF) == 0) {
+         ALOGE("Failed to allocate input buffer.");
+@@ -438,7 +476,16 @@ void V4L2Decoder::decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB
+     if (!mIsSecure && mInitialEosBuffer && !mPendingDRC)
+         mPendingDRC = waitForDRC(buffer->dmabuf, mCodec);
+
+-    mDecodeRequests.push(DecodeRequest(std::move(buffer), std::move(decodeCb)));
++    DecodeRequest request(std::move(buffer), std::move(decodeCb));
++    if (!mIsSecure && mCodec == VideoCodec::VP9) {
++        C2ReadView view = request.buffer->dmabuf.map().get();
++        if (view.error() != C2_OK || view.capacity() < request.buffer->size) {
++            onError();
++            return;
++        }
++        request.vp9Sizes = vp9FrameSizes(view.data(), request.buffer->size);
++    }
++    mDecodeRequests.push(std::move(request));
+     pumpDecodeRequest();
+ }
+
+@@ -531,7 +578,27 @@ void V4L2Decoder::pumpDecodeRequest() {
+             return;
+         }
+
+-        auto dma_buf_id = getDmabufId(mDecodeRequests.front().buffer->dmabuf.handle()->data[0]);
++        if (mVP9InputInFlight) return;
++        auto& request = mDecodeRequests.front();
++        const bool split = !request.vp9Sizes.empty();
++        const bool copy = split && (request.vp9Index != 0 || request.buffer->offset != 0);
++        const size_t bytes = split ? request.vp9Sizes[request.vp9Index] : request.buffer->size;
++        const size_t offset = copy ? 0 : request.buffer->offset;
++        if (copy && !mVP9Scratch) {
++            std::shared_ptr<C2BlockPool> pool;
++            if (GetCodec2BlockPool(C2BlockPool::BASIC_LINEAR, nullptr, &pool) != C2_OK ||
++                pool->fetchLinearBlock(mInputPlaneSize,
++                                       C2MemoryUsage(C2MemoryUsage::CPU_READ,
++                                                     C2MemoryUsage::CPU_WRITE),
++                                       &mVP9Scratch) != C2_OK) {
++                ALOGE("Failed to allocate VP9 input plane");
++                onError();
++                return;
++            }
++        }
++        const int fd = copy ? mVP9Scratch->handle()->data[0]
++                            : request.buffer->dmabuf.handle()->data[0];
++        auto dma_buf_id = getDmabufId(fd);
+         if (!dma_buf_id) {
+             ALOGE("Failed to get dmabuf id");
+             onError();
+@@ -570,33 +637,42 @@ void V4L2Decoder::pumpDecodeRequest() {
+
+         mLastDmaBufferId[inputBuffer->bufferId()] = *dma_buf_id;
+
+-        auto request = std::move(mDecodeRequests.front());
+-        mDecodeRequests.pop();
+-
+         const int32_t bitstreamId = request.buffer->id;
+-        ALOGV("QBUF to input queue, bitstreadId=%d", bitstreamId);
+         inputBuffer->setTimeStamp({.tv_sec = bitstreamId});
+-        size_t planeSize = inputBuffer->getPlaneSize(0);
+-        if (request.buffer->size > planeSize) {
+-            ALOGE("The input size (%zu) is not enough, we need %zu", planeSize,
+-                  request.buffer->size);
++        const size_t planeSize = inputBuffer->getPlaneSize(0);
++        if (offset > planeSize || bytes > planeSize - offset) {
++            ALOGE("Input range %zu+%zu exceeds plane size %zu", offset, bytes, planeSize);
+             onError();
+             return;
+         }
+
+-        ALOGV("Set bytes_used=%zu, offset=%zu", request.buffer->offset + request.buffer->size,
+-              request.buffer->offset);
+-        inputBuffer->setPlaneDataOffset(0, request.buffer->offset);
+-        inputBuffer->setPlaneBytesUsed(0, request.buffer->offset + request.buffer->size);
+-        std::vector<int> fds;
+-        fds.push_back(std::move(request.buffer->dmabuf.handle()->data[0]));
++        if (copy) {
++            C2ReadView src = request.buffer->dmabuf.map().get();
++            C2WriteView dst = mVP9Scratch->map().get();
++            if (src.error() != C2_OK || dst.error() != C2_OK ||
++                src.capacity() < request.buffer->size || dst.capacity() < bytes) {
++                ALOGE("Failed to map VP9 subframe");
++                onError();
++                return;
++            }
++            memcpy(dst.data(), src.data() + request.vp9Offset, bytes);
++        }
++        inputBuffer->setPlaneDataOffset(0, offset);
++        inputBuffer->setPlaneBytesUsed(0, offset + bytes);
++        std::vector<int> fds{fd};
+         if (!std::move(*inputBuffer).queueDMABuf(fds)) {
+             ALOGE("%s(): Failed to QBUF to input queue, bitstreamId=%d", __func__, bitstreamId);
+             onError();
+             return;
+         }
+
++        if (split) {
++            mVP9InputInFlight = bitstreamId;
++            request.vp9Offset += bytes;
++            if (++request.vp9Index < request.vp9Sizes.size()) return;
++        }
+         mPendingDecodeCbs.insert(std::make_pair(bitstreamId, std::move(request.decodeCb)));
++        mDecodeRequests.pop();
+     }
+ }
+
+@@ -614,6 +690,13 @@ void V4L2Decoder::flush() {
+         return;
+     }
+
++    // DecodeComponent abandons unsubmitted works after flush. Do not
++    // resume a partially submitted superframe in the next stream.
++    if (mCodec == VideoCodec::VP9 && !mIsSecure) {
++        mVP9InputInFlight.reset();
++        while (!mDecodeRequests.empty()) mDecodeRequests.pop();
++    }
++
+     // Call all pending callbacks.
+     for (auto& item : mPendingDecodeCbs) {
+         std::move(item.second).Run(VideoDecoder::DecodeStatus::kAborted);
+@@ -706,6 +789,12 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
+         // Run the corresponding decode callback.
+         int32_t id = dequeuedBuffer->getTimeStamp().tv_sec;
+         ALOGV("DQBUF from input queue, bitstreamId=%d", id);
++        if (mVP9InputInFlight == id) {
++            mVP9InputInFlight.reset();
++            // Intermediate frames share the work ID. Only the final frame
++            // installs the completion callback and returns the client buffer.
++            if (!mPendingDecodeCbs.count(id)) continue;
++        }
+         auto it = mPendingDecodeCbs.find(id);
+         if (it == mPendingDecodeCbs.end()) {
+             ALOGW("Callback is already abandoned.");
+diff --git a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+index 2cef80e..fe7f731 100644
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -69,6 +69,11 @@ private:
+
+         std::unique_ptr<ConstBitstreamBuffer> buffer;  // nullptr means Drain
+         DecodeCB decodeCb;
++        // Empty for an ordinary packet. Keep the original block and callback
++        // here until all hidden VP9 frames have left the input queue.
++        std::vector<size_t> vp9Sizes;
++        size_t vp9Index = 0;
++        size_t vp9Offset = 0;
+     };
+
+     V4L2Decoder(uint32_t debugStreamId, scoped_refptr<::base::SequencedTaskRunner> taskRunner);
+@@ -120,6 +125,11 @@ private:
+
+     std::queue<DecodeRequest> mDecodeRequests;
+     std::map<int32_t, DecodeCB> mPendingDecodeCbs;
++    // The VCU reads at byte zero. Reuse one full input plane for subsequent
++    // frames, only after DQBUF has returned the previous one.
++    std::shared_ptr<C2LinearBlock> mVP9Scratch;
++    std::optional<int32_t> mVP9InputInFlight;
++    size_t mInputPlaneSize = 0;
+     // Marks that we need to wait for DRC before drain can complete.
+     bool mPendingDRC = false;
+     // Holds information about secure playback, which won't allow decoder to

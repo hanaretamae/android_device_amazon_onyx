@@ -1,0 +1,57 @@
+Settings: let a configured USB gadget select its functions on onyx
+
+The stock USB 1.1 HAL reads /sys/class/dual_role_usb, absent on 6.18.
+With no port status, File Transfer is disabled even while a host has
+configured the gadget and MTP transfers work (test 465). Use the
+USB_CONFIGURED signal for the function selector only. Leave port role
+switching, user restrictions and authentication alone.
+
+diff --git a/src/com/android/settings/connecteddevice/usb/UsbDetailsFragment.java b/src/com/android/settings/connecteddevice/usb/UsbDetailsFragment.java
+--- a/src/com/android/settings/connecteddevice/usb/UsbDetailsFragment.java
++++ b/src/com/android/settings/connecteddevice/usb/UsbDetailsFragment.java
+@@ -20,6 +20,7 @@ import static com.android.settingslib.RestrictedLockUtilsInternal.checkIfUsbDataSi
+
+ import android.app.settings.SettingsEnums;
+ import android.content.Context;
++import android.hardware.usb.UsbPortStatus;
+ import android.os.Bundle;
+ import android.os.UserHandle;
+ import android.view.View;
+@@ -52,10 +53,18 @@ public class UsbDetailsFragment extends DashboardFragment {
+     @VisibleForTesting UsbConnectionBroadcastReceiver mUsbReceiver;
+
+     private UsbConnectionBroadcastReceiver.UsbConnectionListener mUsbConnectionListener =
+-            (connected, functions, powerRole, dataRole, isUsbFigured) -> {
++            (connected, functions, powerRole, dataRole, isUsbConfigured) -> {
+                 for (UsbDetailsController controller : mControllers) {
+-                    controller.refresh(connected, functions, powerRole, dataRole);
++                    // On onyx the stock HAL cannot query the 6.18 Type-C port.
++                    // A configured gadget confirms device mode for functions
++                    // but does not imply support for port role changes.
++                    int role = dataRole;
++                    if (connected && isUsbConfigured && dataRole == UsbPortStatus.DATA_ROLE_NONE
++                            && controller instanceof UsbDetailsFunctionsController) {
++                        role = UsbPortStatus.DATA_ROLE_DEVICE;
++                    }
++                    controller.refresh(connected, functions, powerRole, role);
+                 }
+             };
+
+     boolean isUserAuthenticated() {
+diff --git a/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsController.java b/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsController.java
+--- a/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsController.java
++++ b/src/com/android/settings/connecteddevice/usb/UsbDetailsFunctionsController.java
+@@ -50,12 +50,10 @@ public class UsbDetailsFunctionsController extends UsbDetailsController
+     static final Map<Long, Integer> FUNCTIONS_MAP = new LinkedHashMap<>();
+
+     static {
++        // The onyx kernel has no RNDIS/NCM, MIDI or UVC gadget functions.
+         FUNCTIONS_MAP.put(UsbManager.FUNCTION_MTP, R.string.usb_use_file_transfers);
+-        FUNCTIONS_MAP.put(UsbManager.FUNCTION_RNDIS, R.string.usb_use_tethering);
+-        FUNCTIONS_MAP.put(UsbManager.FUNCTION_MIDI, R.string.usb_use_MIDI);
+         FUNCTIONS_MAP.put(UsbManager.FUNCTION_PTP, R.string.usb_use_photo_transfers);
+-        FUNCTIONS_MAP.put(UsbManager.FUNCTION_UVC, R.string.usb_use_uvc_webcam);
+         FUNCTIONS_MAP.put(UsbManager.FUNCTION_NONE, R.string.usb_use_charging_only);
+     }
+
+     @Nullable

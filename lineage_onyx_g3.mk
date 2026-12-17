@@ -48,6 +48,7 @@ PRODUCT_EXTRA_VNDK_VERSIONS := 28
 PRODUCT_COPY_FILES += \
     device/amazon/onyx/rootdir/etc/fstab.mt8168:$(TARGET_COPY_OUT_SYSTEM)/etc/fstab.mt8168 \
     device/amazon/onyx/rootdir/etc/fstab.zram:$(TARGET_COPY_OUT_SYSTEM)/etc/fstab.zram \
+    device/amazon/onyx/rootdir/etc/init.mt8168.rc:$(TARGET_COPY_OUT_ROOT)/init.mt8168.rc \
     device/amazon/onyx/rootdir/etc/init.onyx.rc:$(TARGET_COPY_OUT_SYSTEM)/etc/init/init.onyx.rc \
     device/amazon/onyx/rootdir/etc/voice_dsp_audio_policy_configuration.xml:$(TARGET_COPY_OUT_SYSTEM)/etc/onyx/voice_dsp_audio_policy_configuration.xml
 

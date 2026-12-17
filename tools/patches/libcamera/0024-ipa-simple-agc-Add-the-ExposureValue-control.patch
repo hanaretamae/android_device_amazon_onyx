@@ -1,0 +1,130 @@
+From a680b3a45bf19d9ead264049e38b460423fb730e Mon Sep 17 00:00:00 2001
+From: hanaretamae <hanaretamae@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 13:34:19 +0900
+Subject: [PATCH 24/25] ipa: simple: agc: Add the ExposureValue control
+
+Let applications compensate the exposure that the AGC chooses, by up to
+two stops either way. The statistics are linear, so scale the measured
+values by 2^-EV before computing the mean sample value: the loop settles
+where the scaled image is optimal, leaving the real image 2^EV times as
+bright. Report the value in the metadata.
+
+Upstream ported the soft IPA's AGC to libipa's AgcMeanLuminance after
+v0.7.2, which has the control; drop this patch when rebasing to it.
+---
+ src/ipa/simple/algorithms/agc.cpp | 48 ++++++++++++++++++++++++++++++-
+ src/ipa/simple/algorithms/agc.h   |  6 ++++
+ src/ipa/simple/ipa_context.h      |  2 ++
+ 3 files changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index a13a7552..a899b7c1 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -61,10 +61,46 @@ static constexpr float kExpProportionalGain = 0.04;
+  */
+ static constexpr float kExpMaxStep = 0.15;
+ 
++/*
++ * Range of the ExposureValue control in stops. The software ISP cannot
++ * recover highlights, and beyond two stops the sensors' exposure and gain
++ * limits are reached in ordinary scenes.
++ */
++static constexpr float kExposureValueMax = 2.0f;
++
+ Agc::Agc()
+ {
+ }
+ 
++int Agc::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
++{
++	context.ctrlMap[&controls::ExposureValue] =
++		ControlInfo(-kExposureValueMax, kExposureValueMax, 0.0f);
++	return 0;
++}
++
++int Agc::configure(IPAContext &context,
++		   [[maybe_unused]] const IPAConfigInfo &configInfo)
++{
++	context.activeState.agc.exposureValue = 0.0f;
++	return 0;
++}
++
++void Agc::queueRequest(IPAContext &context,
++		       [[maybe_unused]] const uint32_t frame,
++		       [[maybe_unused]] IPAFrameContext &frameContext,
++		       const ControlList &controls)
++{
++	const auto &exposureValue = controls.get(controls::ExposureValue);
++	if (!exposureValue)
++		return;
++
++	context.activeState.agc.exposureValue =
++		std::clamp(*exposureValue, -kExposureValueMax, kExposureValueMax);
++	LOG(IPASoftExposure, Debug)
++		<< "Exposure value " << context.activeState.agc.exposureValue;
++}
++
+ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, double exposureMSV)
+ {
+ 	int32_t &exposure = frameContext.sensor.exposure;
+@@ -134,6 +170,7 @@ void Agc::process(IPAContext &context,
+ 		context.configuration.agc.lineDuration * frameContext.sensor.exposure;
+ 	metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
+ 	metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
++	metadata.set(controls::ExposureValue, context.activeState.agc.exposureValue);
+ 
+ 	if (!context.activeState.agc.valid) {
+ 		/*
+@@ -177,8 +214,17 @@ void Agc::process(IPAContext &context,
+ 		return;
+ 	}
+ 
++	/*
++	 * The statistics are linear. Apply the exposure compensation by
++	 * scaling the measured values by 2^-EV: the loop then settles where
++	 * the scaled image is optimal, which leaves the real image 2^EV
++	 * times brighter (or darker) than without compensation.
++	 */
++	const double evScale = std::exp2(-context.activeState.agc.exposureValue);
+ 	for (unsigned int i = 0; i < histogramSize; i++) {
+-		unsigned int idx = (i - (i / yHistValsPerBinMod)) / yHistValsPerBin;
++		unsigned int value = std::min<unsigned int>(
++			static_cast<unsigned int>(i * evScale), histogramSize - 1);
++		unsigned int idx = (value - (value / yHistValsPerBinMod)) / yHistValsPerBin;
+ 		exposureBins[idx] += histogram[blackLevelHistIdx + i];
+ 	}
+ 
+diff --git a/src/ipa/simple/algorithms/agc.h b/src/ipa/simple/algorithms/agc.h
+index 112d9f5a..a373aca7 100644
+--- a/src/ipa/simple/algorithms/agc.h
++++ b/src/ipa/simple/algorithms/agc.h
+@@ -19,6 +19,12 @@ public:
+ 	Agc();
+ 	~Agc() = default;
+ 
++	int init(IPAContext &context, const ValueNode &tuningData) override;
++	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
++	void queueRequest(IPAContext &context, const uint32_t frame,
++			  IPAFrameContext &frameContext,
++			  const ControlList &controls) override;
++
+ 	void process(IPAContext &context, const uint32_t frame,
+ 		     IPAFrameContext &frameContext,
+ 		     const SwIspStats *stats,
+diff --git a/src/ipa/simple/ipa_context.h b/src/ipa/simple/ipa_context.h
+index 8ccfacb4..3296946e 100644
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -40,6 +40,8 @@ struct IPAActiveState {
+ 		int32_t exposure;
+ 		double again;
+ 		bool valid;
++		/* Exposure compensation in stops, from controls::ExposureValue */
++		float exposureValue;
+ 	} agc;
+ 
+ 	struct {
+-- 
+2.56.1
+

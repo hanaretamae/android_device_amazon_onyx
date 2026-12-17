@@ -24,6 +24,7 @@ map=(
   "frameworks/base:frameworks-base-*.patch"
   "hardware/interfaces:hardware-interfaces-*.patch"
   "packages/apps/Launcher3:launcher3-*.patch"
+  "packages/apps/Settings:settings-*.patch"
   "packages/apps/SetupWizard:setupwizard-*.patch"
   "packages/modules/Bluetooth:bluetooth-*.patch"
   "packages/modules/ConfigInfrastructure:aconfigd-*.patch"

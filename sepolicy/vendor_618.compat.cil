@@ -31,6 +31,10 @@
 ; dmabufs, which the VCU driver lends to vpud in the same way; denied, vpud
 ; crashed in h264_enc_encode_Frame (test 451).
 (allow vpud_native mediaswcodec (fd (use)))
+; WebView supplies the decoder's input dmabufs, and V4L2 allocates its
+; MM21 capture buffers in the kernel. The VCU lends both to vpud (test 460).
+(allow vpud_native untrusted_app_all (fd (use)))
+(allow vpud_native kernel (fd (use)))
 
 ; The 6.18 kernel keeps devtmpfs (CONFIG_DEVTMPFS, onyx/configs bringup): the
 ; boot ramdisk's handover mounts it on /dev to find the partitions, kmsg and

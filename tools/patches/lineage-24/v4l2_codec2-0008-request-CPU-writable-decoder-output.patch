@@ -1,0 +1,28 @@
+Subject: [PATCH] VideoFramePool: Request CPU-writable decoder output on onyx
+
+The MM21 detiler writes the output through C2GraphicBlock::map() even
+when the client uses a Surface. Without a CPU usage minigbm refuses
+lock() and WebView fails on the first VP9 or AVC frame (onyx test 460).
+Keep the protected path unchanged and retain CPU reads for ByteBuffer
+clients.
+
+diff --git a/components/VideoFramePool.cpp b/components/VideoFramePool.cpp
+--- a/components/VideoFramePool.cpp
++++ b/components/VideoFramePool.cpp
+@@ -113,10 +113,13 @@ std::unique_ptr<VideoFramePool> VideoFramePool::Create(
+     uint64_t usage = static_cast<uint64_t>(BufferUsage::VIDEO_DECODER);
+     if (isSecure) {
+         usage |= C2MemoryUsage::READ_PROTECTED;
+-    } else if (blockPool->getAllocatorId() == C2PlatformAllocatorStore::GRALLOC) {
+-        // CPU access to buffers is only required in byte buffer mode.
+-        usage |= C2MemoryUsage::CPU_READ;
++    } else {
++        // On onyx the CPU detiles MM21 into both Surface and ByteBuffer output.
++        usage |= C2MemoryUsage::CPU_WRITE;
++        if (blockPool->getAllocatorId() == C2PlatformAllocatorStore::GRALLOC) {
++            usage |= C2MemoryUsage::CPU_READ;
++        }
+     }
+     const C2MemoryUsage memoryUsage(usage);
+
+     std::unique_ptr<VideoFramePool> pool =
